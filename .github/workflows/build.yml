@@ -1,0 +1,50 @@
+name: Windows 빌드
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: JUCE 캐시
+        uses: actions/cache@v6
+        with:
+          path: build/_deps
+          key: juce-9.0.7-${{ runner.os }}
+
+      - name: CMake 설정
+        run: cmake -S . -B build -A x64
+
+      - name: 빌드
+        run: cmake --build build --config Release --parallel
+
+      - name: 패키지
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/RiffStudio_artefacts/Release/RiffStudio.exe dist/
+          Copy-Item README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath RiffStudio-windows-x64.zip -Force
+
+      - name: 빌드 결과 올리기
+        uses: actions/upload-artifact@v7
+        with:
+          name: RiffStudio-windows-x64
+          path: dist/
+
+      - name: 릴리스 만들기 (v 태그일 때)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: RiffStudio-windows-x64.zip
+          generate_release_notes: true

@@ -22,6 +22,12 @@ public:
         reverb.prepare (spec);
         dl.setSize (2, (int) (sr * 2.1) + 4); dl.clear(); dlPos = 0; dlLp[0] = dlLp[1] = 0;
         dlTimeSm.reset (sr, 0.08); dlTimeSm.setCurrentAndTargetValue (0.35f * (float) sr);
+        os2 = std::make_unique<dsp::Oversampling<float>> (2, 2, dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true);
+        os2->initProcessing ((size_t) maxBlock);
+        phaser.prepare (spec); phaser.setCentreFrequency (900.0f);
+        fl.setSize (2, (int) (sr * 0.02) + 4); fl.clear(); flPos = 0; flPh = 0; trPh = 0;
+        for (auto& o : oct) o = {};
+        for (auto& w : wah) w = {};
         cache.fill (-12345.0f);
         gateEnv = 0; gateGain = 1; gateHold = 0;
     }
@@ -48,6 +54,75 @@ public:
                 gateGain += (tg - gateGain) * (tg > gateGain ? 0.02f : 0.0008f);
                 L[i] *= gateGain; R[i] *= gateGain;
             }
+        }
+
+        if (p.on (octOn))
+        {
+            const float a1 = 1.0f - (float) std::exp (-2.0 * MathConstants<double>::pi * 700.0 / sr);
+            const float a2 = 1.0f - (float) std::exp (-2.0 * MathConstants<double>::pi * 1200.0 / sr);
+            const float envA = 1.0f - (float) std::exp (-1.0 / (sr * 0.01));
+            const float subL = p[octSub] * 1.6f, dryL = p[octDry];
+            for (int c = 0; c < 2; ++c)
+            {
+                auto& o = oct[(size_t) c];
+                float* d = c == 0 ? L : R;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float x = d[i];
+                    o.lp1 += (x - o.lp1) * a1; o.lp2 += (o.lp1 - o.lp2) * a1;
+                    o.env += (std::abs (x) - o.env) * envA;
+                    const float hy = o.env * 0.15f + 1e-4f;
+                    if (! o.high && o.lp2 > hy) { o.high = true; o.flip = ! o.flip; }
+                    else if (o.high && o.lp2 < -hy) o.high = false;
+                    o.sub += ((o.flip ? 1.0f : -1.0f) * o.env - o.sub) * a2;
+                    d[i] = x * dryL + o.sub * subL;
+                }
+            }
+        }
+
+        if (p.on (wahOn))
+        {
+            const float atkA = 1.0f - (float) std::exp (-1.0 / (sr * 0.004)), relA = 1.0f - (float) std::exp (-1.0 / (sr * 0.12));
+            const float pos0 = p[wahPos], sens = p[wahSens], k = 1.0f / (1.5f + p[wahQ] * 9.0f);
+            for (int c = 0; c < 2; ++c)
+            {
+                auto& w = wah[(size_t) c];
+                float* d = c == 0 ? L : R;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float x = d[i], ax = std::abs (x);
+                    w.env += (ax - w.env) * (ax > w.env ? atkA : relA);
+                    if ((i & 15) == 0)
+                    {
+                        const float pos = jlimit (0.0f, 1.0f, pos0 + sens * w.env * 5.0f);
+                        const double fc = 350.0 * std::pow (2200.0 / 350.0, (double) pos);
+                        w.g = (float) std::tan (MathConstants<double>::pi * fc / sr); w.k = k;
+                    }
+                    const float a1 = 1.0f / (1.0f + w.g * (w.g + w.k)), a2 = w.g * a1, a3 = w.g * a2;
+                    const float v3 = x - w.ic2, v1 = a1 * w.ic1 + a2 * v3, v2 = w.ic2 + a2 * w.ic1 + a3 * v3;
+                    w.ic1 = 2 * v1 - w.ic1; w.ic2 = 2 * v2 - w.ic2;
+                    d[i] = v1 * w.k * 2.5f + v2 * 0.2f;
+                }
+            }
+        }
+
+        if (p.on (fzOn))
+        {
+            const float gIn = p[fzGain];
+            block.multiplyBy (1.0f + gIn * gIn * 300.0f);
+            auto up = os2->processSamplesUp (block);
+            for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
+            {
+                auto* d = up.getChannelPointer (ch);
+                for (size_t i = 0; i < up.getNumSamples(); ++i)
+                {
+                    const float x = d[i];
+                    d[i] = x > 0 ? jmin (1.0f, std::tanh (x * 1.5f)) : 0.55f * std::tanh (x * 3.0f);   // 비대칭 하드 클리핑
+                }
+            }
+            os2->processSamplesDown (block);
+            fzHp.process (ctx); fzLp.process (ctx);
+            block.multiplyBy (p[fzLvl] * 0.9f);
         }
 
         if (p.on (drvOn))
@@ -78,10 +153,53 @@ public:
             block.multiplyBy (Decibels::decibelsToGain (p[cmpMakeup]));
         }
 
+        if (p.on (phOn))
+        {
+            phaser.setRate (p[phRate]); phaser.setDepth (p[phDepth]); phaser.setFeedback (p[phFb]); phaser.setMix (p[phMix]);
+            phaser.process (ctx);
+        }
+
+        if (p.on (flOn))
+        {
+            const int len = fl.getNumSamples();
+            const double inc = (double) p[flRate] / sr;
+            const float depth = p[flDepth], fb = p[flFb], mix = p[flMix];
+            for (int i = 0; i < n; ++i)
+            {
+                for (int c = 0; c < 2; ++c)
+                {
+                    const double ph = flPh + (c ? 0.25 : 0.0);
+                    const float lfo = 0.5f + 0.5f * (float) std::sin (MathConstants<double>::twoPi * ph);
+                    const float dsmp = (float) ((0.0007 + depth * 0.0045 * lfo) * sr);
+                    float rp = (float) flPos - dsmp; while (rp < 0) rp += (float) len;
+                    const int i0 = (int) rp, i1 = (i0 + 1) % len; const float fr = rp - (float) i0;
+                    auto* d = fl.getWritePointer (c);
+                    float* x = c == 0 ? L : R;
+                    const float y = d[i0] + (d[i1] - d[i0]) * fr;
+                    d[flPos] = x[i] + y * fb;
+                    x[i] = (x[i] + y * mix) / (1.0f + mix * 0.5f);
+                }
+                flPos = (flPos + 1) % len;
+                flPh += inc; if (flPh >= 1) flPh -= 1;
+            }
+        }
+
         if (p.on (chOn))
         {
             chorus.setRate (p[chRate]); chorus.setDepth (p[chDepth]); chorus.setMix (p[chMix]);
             chorus.process (ctx);
+        }
+
+        if (p.on (trOn))
+        {
+            const double inc = (double) p[trRate] / sr;
+            const float depth = p[trDepth];
+            for (int i = 0; i < n; ++i)
+            {
+                const float g = 1.0f - depth * (0.5f + 0.5f * (float) std::sin (MathConstants<double>::twoPi * trPh));
+                L[i] *= g; R[i] *= g;
+                trPh += inc; if (trPh >= 1) trPh -= 1;
+            }
         }
 
         if (p.on (dlOn))
@@ -121,7 +239,7 @@ private:
     using Filt = dsp::ProcessorDuplicator<dsp::IIR::Filter<float>, dsp::IIR::Coefficients<float>>;
     using AC = dsp::IIR::ArrayCoefficients<float>;
 
-    std::vector<Filt*> allFilters() { return { &drvHp, &drvLp, &cabHp, &cabLo, &cabPk, &cabL1, &cabL2, &eqLo, &eqMd, &eqHi }; }
+    std::vector<Filt*> allFilters() { return { &drvHp, &drvLp, &cabHp, &cabLo, &cabPk, &cabL1, &cabL2, &eqLo, &eqMd, &eqHi, &fzHp, &fzLp }; }
 
     bool changed (int slot, float v) { if (exactlyEqual (cache[(size_t) slot], v)) return false; cache[(size_t) slot] = v; return true; }
 
@@ -133,7 +251,9 @@ private:
             *cabHp.state = AC::makeHighPass (sr, 90.0f, 0.7f);
             *cabLo.state = AC::makePeakFilter (sr, 120.0f, 1.0f, Decibels::decibelsToGain (3.0f));
             *cabPk.state = AC::makePeakFilter (sr, 2200.0f, 1.2f, Decibels::decibelsToGain (2.0f));
+            *fzHp.state = AC::makeHighPass (sr, 40.0f, 0.7f);
         }
+        if (changed (6, p[fzTone])) *fzLp.state = AC::makeLowPass (sr, (float) jmin (sr * 0.45, 600.0 * std::pow (10.0, (double) p[fzTone])), 0.7f);
         if (changed (1, p[drvTone])) *drvLp.state = AC::makeLowPass (sr, (float) jmin (sr * 0.45, 900.0 * std::pow (10.0, (double) p[drvTone])), 0.7f);
         if (changed (2, p[cabBright]))
         {
@@ -146,6 +266,15 @@ private:
         if (changed (5, p[eqHigh])) *eqHi.state = AC::makeHighShelf (sr, 3200.0f, 0.7f, Decibels::decibelsToGain (p[eqHigh]));
     }
 
+    struct OctState { float lp1 = 0, lp2 = 0, env = 0, sub = 0; bool high = false, flip = false; };
+    struct WahState { float env = 0, ic1 = 0, ic2 = 0, g = 0.1f, k = 0.3f; };
+    std::array<OctState, 2> oct;
+    std::array<WahState, 2> wah;
+    std::unique_ptr<dsp::Oversampling<float>> os2;
+    Filt fzHp, fzLp;
+    dsp::Phaser<float> phaser;
+    AudioBuffer<float> fl; int flPos = 0; double flPh = 0, trPh = 0;
+
     double sr = 48000;
     Filt drvHp, drvLp, cabHp, cabLo, cabPk, cabL1, cabL2, eqLo, eqMd, eqHi;
     std::unique_ptr<dsp::Oversampling<float>> os;
@@ -154,7 +283,7 @@ private:
     dsp::Reverb reverb;
     AudioBuffer<float> dl; int dlPos = 0; float dlLp[2] {};
     SmoothedValue<float> dlTimeSm;
-    std::array<float, 8> cache {};
+    std::array<float, 12> cache {};
     float gateEnv = 0, gateGain = 1; int gateHold = 0;
 };
 
@@ -180,6 +309,13 @@ public:
             case crash: add (delay, 0, 0, 0, 0, 0, 0, 2, 4500, 0.5f, 0.32f * vel, 1.5f); break;
             default: break;
         }
+    }
+    // 부드러운 벨 소리 (기본음 + 배음)
+    void bell (float freq, float vel, int delay)
+    {
+        add (delay, 1, freq, freq, 0.01f, 0.22f * vel, 1.6f);
+        add (delay, 1, freq * 2.0f, freq * 2.0f, 0.01f, 0.07f * vel, 0.7f);
+        add (delay, 1, freq * 3.01f, freq * 3.01f, 0.01f, 0.03f * vel, 0.35f);
     }
     void click (bool accent, int delay) { add (delay, 1, accent ? 1760.0f : 1100.0f, accent ? 1760.0f : 1100.0f, 0.01f, accent ? 0.5f : 0.3f, 0.035f); }
 
@@ -463,6 +599,12 @@ public:
     void liveNoteOn (int track, int note, float vel, int delay) { if (isPositiveAndBelow (track, MaxTracks)) synths[(size_t) track].noteOn (note, vel, delay, -1, proj.tracks[(size_t) track]); }
     void liveNoteOff (int track, int note) { if (isPositiveAndBelow (track, MaxTracks)) synths[(size_t) track].noteOff (note); }
     void previewDrum (int inst, float vel) { drums.trigger (inst, vel, 0); }
+    // 오디오 설정의 테스트 소리: Cmaj9 아르페지오 차임
+    void chime()
+    {
+        const float notes[] = { 523.25f, 659.25f, 783.99f, 987.77f, 1174.66f };
+        for (int i = 0; i < 5; ++i) metro.bell (notes[i], 1.0f - (float) i * 0.08f, (int) (i * 0.11 * sr));
+    }
     void allNotesOff() { for (auto& s : synths) s.allOff(); }
 
 private:

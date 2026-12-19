@@ -71,6 +71,7 @@ public:
     void paint (Graphics& g) override;
     void mouseDown (const MouseEvent&) override;
     const int idx;
+    Meter inMeter;
 private:
     MainComponent& mc;
     Label name;
@@ -131,6 +132,8 @@ private:
     MainComponent& mc;
     int track = -1;
     Label head;
+    Viewport view;
+    Component content;
     ComboBox preset;
     TextButton sync { K ("딜레이 템포 맞춤") };
     OwnedArray<Box> boxes;
@@ -230,6 +233,7 @@ class InputPanel : public Component
 public:
     explicit InputPanel (MainComponent& m);
     void rebuild (int track);
+    void restoreFromEngine();
     void resized() override;
     void paint (Graphics& g) override { g.fillAll (Col::p1); }
     Meter meter; TunerView tuner; Label latency, midiInfo;
@@ -247,10 +251,11 @@ private:
 class MainComponent : public Component, private Timer, private ChangeListener
 {
 public:
-    MainComponent (AudioDeviceManager& dm, Project& p, Engine& e);
+    MainComponent (AudioDeviceManager& dm, Project& p, Engine& e, PropertiesFile& settings);
+    void requestQuit();
     ~MainComponent() override;
 
-    AudioDeviceManager& dm; Project& proj; Engine& eng;
+    AudioDeviceManager& dm; Project& proj; Engine& eng; PropertiesFile& settings;
     int sel = -1;
     int selClipTrack = -1; size_t selClipIdx = 0;
 
@@ -277,8 +282,16 @@ private:
     void playPressed (bool record);
     void addTrack (TrackType t);
     void exportWav();
-    void saveProject();
+    void saveProject (bool askFolder, std::function<void (bool)> done = {});
     void loadProject();
+    bool loadProjectFile (const File& f);
+    bool writeProject (const File& dir);
+    var projectToVar() const;
+    String projectHash() const { return JSON::toString (projectToVar(), true); }
+    bool isDirty() const { return projectHash() != savedHash; }
+    void updateTitle();
+    File projectDir;
+    String savedHash;
     void setBars (int n);
 
     TextButton home { K ("처음") }, play { K ("▶ 재생") }, stopB { K ("■ 정지") }, recB { K ("● 녹음") };
@@ -287,7 +300,7 @@ private:
     TextButton loop { K ("루프") }, metro { K ("메트로놈") }, count { K ("카운트인") };
     Meter mMeter;
     TextButton addAudio { K ("+ 오디오") }, addInst { K ("+ 악기") }, addDrum { K ("+ 드럼") }, zOut { "-" }, zIn { "+" };
-    TextButton audioSet { K ("오디오 설정") }, exportB { K ("WAV 내보내기") }, saveB { K ("저장") }, loadB { K ("열기") };
+    TextButton audioSet { K ("오디오 설정") }, exportB { K ("WAV 내보내기") }, saveB { K ("저장") }, saveAsB { K ("다른 이름으로") }, loadB { K ("열기") };
     Label status;
 
     Component headerCol;

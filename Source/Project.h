@@ -23,6 +23,12 @@ enum Prm
     chOn, chRate, chDepth, chMix,
     dlOn, dlTime, dlFb, dlMix,
     rvOn, rvSize, rvMix,
+    octOn, octSub, octDry,
+    wahOn, wahPos, wahSens, wahQ,
+    fzOn, fzGain, fzTone, fzLvl,
+    phOn, phRate, phDepth, phFb, phMix,
+    flOn, flRate, flDepth, flFb, flMix,
+    trOn, trRate, trDepth,
     NumPrm
 };
 
@@ -45,7 +51,22 @@ inline const PrmInfo prmInfo[NumPrm] =
     { "dlFb", 0.3f, 0, 0.9f, 0.01f, "피드백", "" }, { "dlMix", 0.25f, 0, 1, 0.01f, "믹스", "" },
     { "rvOn", 0, 0, 1, 1, "", "" },            { "rvSize", 0.5f, 0, 1, 0.01f, "공간 크기", "" },
     { "rvMix", 0.2f, 0, 1, 0.01f, "믹스", "" },
+    { "octOn", 0, 0, 1, 1, "", "" },           { "octSub", 0.7f, 0, 1, 0.01f, "옥타브 아래", "" },
+    { "octDry", 0.8f, 0, 1, 0.01f, "원음", "" },
+    { "wahOn", 0, 0, 1, 1, "", "" },           { "wahPos", 0.3f, 0, 1, 0.01f, "페달 위치", "" },
+    { "wahSens", 0.6f, 0, 1, 0.01f, "자동(감도)", "" }, { "wahQ", 0.5f, 0, 1, 0.01f, "날카로움", "" },
+    { "fzOn", 0, 0, 1, 1, "", "" },            { "fzGain", 0.6f, 0, 1, 0.01f, "퍼즈", "" },
+    { "fzTone", 0.5f, 0, 1, 0.01f, "톤", "" },  { "fzLvl", 0.4f, 0, 1, 0.01f, "레벨", "" },
+    { "phOn", 0, 0, 1, 1, "", "" },            { "phRate", 0.5f, 0.05f, 5, 0.01f, "속도", " Hz" },
+    { "phDepth", 0.7f, 0, 1, 0.01f, "깊이", "" }, { "phFb", 0.4f, -0.9f, 0.9f, 0.01f, "피드백", "" },
+    { "phMix", 0.5f, 0, 1, 0.01f, "믹스", "" },
+    { "flOn", 0, 0, 1, 1, "", "" },            { "flRate", 0.25f, 0.05f, 5, 0.01f, "속도", " Hz" },
+    { "flDepth", 0.7f, 0, 1, 0.01f, "깊이", "" }, { "flFb", 0.5f, -0.9f, 0.9f, 0.01f, "피드백", "" },
+    { "flMix", 0.5f, 0, 1, 0.01f, "믹스", "" },
+    { "trOn", 0, 0, 1, 1, "", "" },            { "trRate", 5, 0.5f, 15, 0.1f, "속도", " Hz" },
+    { "trDepth", 0.6f, 0, 1, 0.01f, "깊이", "" },
 };
+static_assert (sizeof (prmInfo) / sizeof (prmInfo[0]) == NumPrm, "prmInfo 와 Prm 순서를 맞춰 주세요");
 
 struct Stage { const char* name; Prm on; std::vector<Prm> knobs; };
 inline const std::vector<Stage>& stages()
@@ -53,11 +74,17 @@ inline const std::vector<Stage>& stages()
     static const std::vector<Stage> s =
     {
         { "노이즈 게이트", gateOn, { gateThr } },
+        { "옥타버", octOn, { octSub, octDry } },
+        { "와우", wahOn, { wahPos, wahSens, wahQ } },
+        { "퍼즈", fzOn, { fzGain, fzTone, fzLvl } },
         { "드라이브", drvOn, { drvAmt, drvTone, drvLvl } },
         { "캐비닛 시뮬", cabOn, { cabBright } },
         { "EQ", eqOn, { eqLow, eqMid, eqMidF, eqHigh } },
         { "컴프레서", cmpOn, { cmpThr, cmpRatio, cmpMakeup } },
+        { "페이저", phOn, { phRate, phDepth, phFb, phMix } },
+        { "플랜저", flOn, { flRate, flDepth, flFb, flMix } },
         { "코러스", chOn, { chRate, chDepth, chMix } },
+        { "트레몰로", trOn, { trRate, trDepth } },
         { "딜레이", dlOn, { dlTime, dlFb, dlMix } },
         { "리버브", rvOn, { rvSize, rvMix } },
     };
@@ -87,6 +114,24 @@ inline const std::vector<Preset>& presets()
         { "보컬", { {gateOn,1},{gateThr,-60},{eqLow,-3},{eqMid,-1},{eqMidF,400},{eqHigh,3},{cmpOn,1},{cmpThr,-24},{cmpRatio,4},{cmpMakeup,5},{rvOn,1},{rvSize,0.55f},{rvMix,0.18f} } },
         { "베이스", { {eqLow,3},{eqMid,1},{eqMidF,700},{cmpOn,1},{cmpThr,-20},{cmpRatio,4},{cmpMakeup,3} } },
         { "드럼 버스", { {cmpOn,1},{cmpThr,-18},{cmpRatio,3},{cmpMakeup,2},{rvOn,1},{rvSize,0.3f},{rvMix,0.08f} } },
+        { "기타 퍼즈 록", { {gateOn,1},{gateThr,-55},{fzOn,1},{fzGain,0.75f},{fzTone,0.45f},{fzLvl,0.4f},{cabOn,1},{cabBright,0.5f},{eqLow,2},{eqMid,1},{rvOn,1},{rvSize,0.4f},{rvMix,0.12f} } },
+        { "기타 펑크 와우", { {wahOn,1},{wahPos,0.2f},{wahSens,0.8f},{wahQ,0.6f},{cmpOn,1},{cmpThr,-26},{cmpRatio,5},{cmpMakeup,5},{eqHigh,2},{rvOn,1},{rvSize,0.3f},{rvMix,0.1f} } },
+        { "기타 서프 트레몰로", { {eqHigh,3},{trOn,1},{trRate,6},{trDepth,0.6f},{rvOn,1},{rvSize,0.8f},{rvMix,0.35f} } },
+        { "기타 제트 플랜저", { {gateOn,1},{drvOn,1},{drvAmt,0.6f},{drvLvl,0.5f},{cabOn,1},{flOn,1},{flRate,0.2f},{flDepth,0.8f},{flFb,0.6f},{flMix,0.5f},{rvOn,1},{rvMix,0.15f} } },
+        { "기타 페이저 클린", { {cmpOn,1},{cmpThr,-22},{cmpRatio,3},{phOn,1},{phRate,0.4f},{phDepth,0.7f},{phFb,0.5f},{phMix,0.5f},{rvOn,1},{rvMix,0.18f} } },
+        { "기타 옥타브 퍼즈", { {gateOn,1},{octOn,1},{octSub,0.8f},{octDry,0.7f},{fzOn,1},{fzGain,0.8f},{fzTone,0.4f},{fzLvl,0.4f},{cabOn,1},{rvOn,1},{rvMix,0.1f} } },
+        { "기타 블루스 오버드라이브", { {drvOn,1},{drvAmt,0.35f},{drvTone,0.5f},{drvLvl,0.6f},{cabOn,1},{cabBright,0.45f},{eqLow,1},{eqMid,3},{eqMidF,700},{eqHigh,-1},{rvOn,1},{rvSize,0.5f},{rvMix,0.2f} } },
+        { "기타 클래식 록", { {gateOn,1},{gateThr,-60},{drvOn,1},{drvAmt,0.6f},{drvTone,0.6f},{drvLvl,0.5f},{cabOn,1},{cabBright,0.55f},{eqLow,2},{eqMid,2},{eqMidF,1000},{eqHigh,1},{rvOn,1},{rvSize,0.45f},{rvMix,0.14f} } },
+        { "기타 메탈 리듬", { {gateOn,1},{gateThr,-48},{drvOn,1},{drvAmt,1.0f},{drvTone,0.55f},{drvLvl,0.42f},{cabOn,1},{cabBright,0.5f},{eqLow,4},{eqMid,-5},{eqMidF,650},{eqHigh,3},{cmpOn,1},{cmpThr,-20},{cmpRatio,3},{cmpMakeup,1} } },
+        { "기타 메탈 리드", { {gateOn,1},{gateThr,-50},{drvOn,1},{drvAmt,1.0f},{drvTone,0.5f},{drvLvl,0.42f},{cabOn,1},{cabBright,0.5f},{eqLow,2},{eqMid,3},{eqMidF,1200},{eqHigh,1},{dlOn,1},{dlTime,0.42f},{dlFb,0.4f},{dlMix,0.25f},{rvOn,1},{rvSize,0.7f},{rvMix,0.22f} } },
+        { "기타 재즈 클린", { {eqLow,3},{eqMid,-1},{eqMidF,1500},{eqHigh,-5},{cmpOn,1},{cmpThr,-24},{cmpRatio,2},{cmpMakeup,2},{rvOn,1},{rvSize,0.45f},{rvMix,0.15f} } },
+        { "기타 컨트리 클린", { {cmpOn,1},{cmpThr,-28},{cmpRatio,6},{cmpMakeup,6},{eqLow,-1},{eqMid,1},{eqMidF,1800},{eqHigh,4},{dlOn,1},{dlTime,0.12f},{dlFb,0.1f},{dlMix,0.25f},{rvOn,1},{rvSize,0.35f},{rvMix,0.12f} } },
+        { "기타 80년대 코러스 클린", { {cmpOn,1},{cmpThr,-24},{cmpRatio,4},{cmpMakeup,4},{eqHigh,3},{chOn,1},{chRate,0.9f},{chDepth,0.55f},{chMix,0.5f},{dlOn,1},{dlTime,0.38f},{dlFb,0.3f},{dlMix,0.22f},{rvOn,1},{rvSize,0.7f},{rvMix,0.28f} } },
+        { "기타 그런지", { {gateOn,1},{gateThr,-55},{fzOn,1},{fzGain,0.7f},{fzTone,0.35f},{fzLvl,0.45f},{cabOn,1},{cabBright,0.4f},{eqLow,3},{eqMid,2},{eqMidF,500},{chOn,1},{chRate,0.5f},{chDepth,0.3f},{chMix,0.25f},{rvOn,1},{rvMix,0.1f} } },
+        { "기타 슈게이즈", { {fzOn,1},{fzGain,0.85f},{fzTone,0.55f},{fzLvl,0.35f},{cabOn,1},{cabBright,0.6f},{chOn,1},{chRate,0.3f},{chDepth,0.8f},{chMix,0.5f},{dlOn,1},{dlTime,0.6f},{dlFb,0.55f},{dlMix,0.4f},{rvOn,1},{rvSize,0.95f},{rvMix,0.55f} } },
+        { "기타 펑크 클린", { {cmpOn,1},{cmpThr,-30},{cmpRatio,8},{cmpMakeup,7},{eqLow,-3},{eqMid,2},{eqMidF,1600},{eqHigh,3},{rvOn,1},{rvSize,0.25f},{rvMix,0.08f} } },
+        { "기타 어쿠스틱 느낌", { {eqLow,-2},{eqMid,-3},{eqMidF,450},{eqHigh,5},{cmpOn,1},{cmpThr,-22},{cmpRatio,3},{cmpMakeup,3},{chOn,1},{chRate,0.4f},{chDepth,0.15f},{chMix,0.15f},{rvOn,1},{rvSize,0.5f},{rvMix,0.2f} } },
+        { "기타 빈티지 트레몰로 블루스", { {drvOn,1},{drvAmt,0.25f},{drvTone,0.45f},{drvLvl,0.65f},{cabOn,1},{cabBright,0.4f},{eqMid,2},{trOn,1},{trRate,4.5f},{trDepth,0.5f},{rvOn,1},{rvSize,0.6f},{rvMix,0.3f} } },
     };
     return p;
 }
@@ -138,7 +183,7 @@ using ClipList = std::vector<Clip>;
 struct Note { int step, len, pitch; float vel; };
 using NoteList = std::vector<Note>;
 
-constexpr int MaxTracks = 16, NumInst = 8, NumPat = 4, Steps = 16, MaxBars = 256;
+constexpr int MaxTracks = 16, NumInst = 8, NumPat = 4, Steps = 16, MaxBars = 512;
 
 struct Track
 {

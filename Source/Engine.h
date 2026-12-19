@@ -16,6 +16,21 @@ public:
     std::atomic<int> tunerTrack { -1 };          // 튜너/입력 미터가 볼 오디오 트랙
     std::atomic<bool> monitorOn { true };
     std::atomic<float> inPeak { 0 }, outPeak { 0 };
+    std::array<std::atomic<float>, MaxTracks> trackInPeak {};
+
+    // 녹음 중인 트랙의 실시간 파형 (메시지 스레드에서 읽기)
+    struct LiveRec { int64 first = 0; int64 numPeaks = 0; const float* peaks = nullptr; };
+    bool liveRecording (int t, LiveRec& out) const
+    {
+        if (! recording || ! isPositiveAndBelow (t, MaxTracks)) return false;
+        auto& r = rec[(size_t) t];
+        if (! r.armed || r.peaks == nullptr) return false;
+        out.first = r.first.load();
+        if (out.first == Renderer::noPos) return false;
+        out.numPeaks = r.numPeaks.load (std::memory_order_acquire);
+        out.peaks = r.peaks.get();
+        return true;
+    }
     std::atomic<int> userOffsetMs { 0 };
     double sampleRate() const { return sr; }
     int deviceLatency() const { return latency; }
@@ -64,6 +79,10 @@ public:
             }
             else FloatVectorOperations::copyWithMultiply (dst.data(), in[jlimit (0, numIn - 1, jmax (0, ch))], g, n);
             if (tr.arm && monitorOn) live[t] = dst.data();
+            {
+                const auto mm = FloatVectorOperations::findMinAndMax (dst.data(), n);
+                trackInPeak[(size_t) t] = jmax (std::abs (mm.getStart()), std::abs (mm.getEnd()), trackInPeak[(size_t) t].load() * 0.85f);
+            }
             if (t == tunerT)
             {
                 auto r = FloatVectorOperations::findMinAndMax (dst.data(), n);
@@ -81,6 +100,7 @@ public:
         if (! sl.isLocked()) { silence(); return; }
 
         if (const int d = drumPreview.exchange (-1); d >= 0) rt.previewDrum (d, 0.9f);
+        if (chimeRequest.exchange (false)) rt.chime();
 
         const int mt = midiTarget;
         for (const auto m : midi)
@@ -106,16 +126,25 @@ public:
             for (int t = 0; t < MaxTracks; ++t)
             {
                 auto& r = rec[(size_t) t];
-                if (r.buf.empty()) continue;
+                if (! r.armed) continue;
                 auto& tr = proj.tracks[(size_t) t];
                 if (! tr.active) continue;
                 const float* src = liveIn[(size_t) t].data();
+                int64 w = r.write.load (std::memory_order_relaxed);
                 for (int i = 0; i < n; ++i)
                 {
                     if (posArr[(size_t) i] == Renderer::noPos || posArr[(size_t) i] < 0) continue;
-                    if (r.first == Renderer::noPos) r.first = posArr[(size_t) i];
-                    if (r.write < (int64) r.buf.size()) r.buf[(size_t) r.write++] = src[i];
+                    if (r.first.load (std::memory_order_relaxed) == Renderer::noPos) r.first.store (posArr[(size_t) i]);
+                    const int64 ci = w / Rec::chunk;
+                    if (ci >= Rec::maxChunks) break;
+                    float* c = r.ch[(size_t) ci].load (std::memory_order_acquire);
+                    if (c == nullptr) break;   // 버퍼가 아직 준비 안 됨 (거의 일어나지 않음)
+                    c[w % Rec::chunk] = src[i];
+                    r.runMax = jmax (r.runMax, std::abs (src[i]));
+                    ++w;
+                    if (w % Rec::peakStep == 0) { r.peaks[(size_t) (w / Rec::peakStep - 1)] = r.runMax; r.runMax = 0; r.numPeaks.store (w / Rec::peakStep, std::memory_order_release); }
                 }
+                r.write.store (w, std::memory_order_release);
             }
 
         auto r = outBuf.findMinMax (0, 0, n);
@@ -146,14 +175,17 @@ public:
 
         if (record)
         {
-            // 녹음 버퍼는 오디오 스레드 밖에서 미리 할당
-            const size_t len = (size_t) (songLen - start + (int64) (sr * 2));
+            // 녹음 버퍼는 오디오 스레드 밖에서 미리 할당 (녹음 중에는 serviceRecording 이 계속 늘림)
             for (int t = 0; t < MaxTracks; ++t)
             {
                 auto& tr = proj.tracks[(size_t) t];
                 auto& r = rec[(size_t) t];
-                r = {};
-                if (tr.active && tr.type == TrackType::audio && tr.arm) r.buf.assign (len, 0.0f);
+                r.reset();
+                if (tr.active && tr.type == TrackType::audio && tr.arm)
+                {
+                    r.armed = true; r.grow(); r.grow();
+                    if (r.peaks == nullptr) r.peaks = std::make_unique<float[]> ((size_t) (Rec::maxChunks * Rec::chunk / Rec::peakStep));
+                }
             }
             midiRec.clear();
         }
@@ -195,6 +227,24 @@ public:
         if (! recording) rt.locate (p);
     }
 
+    // 녹음 중 주기적으로 호출 (메시지 스레드): 버퍼 늘리기, 곡 끝이 가까우면 마디 자동 추가. 마디가 늘면 true
+    bool serviceRecording()
+    {
+        if (! recording) return false;
+        for (auto& r : rec)
+            if (r.armed)
+                while ((int64) r.owned.size() * Rec::chunk < r.write.load() + 2 * Rec::chunk && (int64) r.owned.size() < Rec::maxChunks)
+                    r.grow();
+        const int64 barLen = (int64) (proj.samplesPerStep (sr) * Steps);
+        if (rt.uiPos.load() > proj.songLength (sr) - 2 * barLen && proj.bars < MaxBars)
+        {
+            const SpinLock::ScopedLockType sl (proj.lock);
+            proj.bars = jmin (MaxBars, proj.bars + 4);
+            return true;
+        }
+        return false;
+    }
+
     bool checkReachedEnd() { return rt.reachedEnd.load(); }
 
     // 클립 목록 교체 (오디오 스레드와 안전하게)
@@ -232,6 +282,7 @@ public:
 
     // 미리 듣기 (메시지 스레드에서 안전하게)
     std::atomic<int> drumPreview { -1 };
+    std::atomic<bool> chimeRequest { false };
     void previewNote (int note, bool on)
     {
         if (! prepared) return;
@@ -241,7 +292,40 @@ public:
     }
 
 private:
-    struct Rec { std::vector<float> buf; int64 write = 0; int64 first = Renderer::noPos; };
+    struct Rec
+    {
+        static constexpr int64 chunk = 1 << 19;          // 약 11초 (48 kHz)
+        static constexpr int64 maxChunks = 512;           // 최대 약 90분
+        std::array<std::atomic<float*>, (size_t) maxChunks> ch {};
+        std::vector<std::unique_ptr<float[]>> owned;      // 메시지 스레드 전용
+        std::atomic<int64> write { 0 };
+        std::atomic<int64> first { Renderer::noPos };
+        bool armed = false;
+        static constexpr int peakStep = Clip::peakStep;
+        std::unique_ptr<float[]> peaks;                   // 녹음 중 화면 표시용
+        std::atomic<int64> numPeaks { 0 };
+        float runMax = 0;
+        void grow()
+        {
+            if ((int64) owned.size() >= maxChunks) return;
+            owned.push_back (std::make_unique<float[]> ((size_t) chunk));
+            ch[owned.size() - 1].store (owned.back().get(), std::memory_order_release);
+        }
+        void reset()
+        {
+            for (auto& c : ch) c.store (nullptr);
+            owned.clear(); write = 0; first = Renderer::noPos; armed = false; numPeaks = 0; runMax = 0;
+        }
+        void copyTo (float* dst, int64 from, int64 len) const
+        {
+            for (int64 i = 0; i < len;)
+            {
+                const int64 p = from + i, ci = p / chunk, off = p % chunk, n = jmin (len - i, chunk - off);
+                std::copy (owned[(size_t) ci].get() + off, owned[(size_t) ci].get() + off + n, dst + i);
+                i += n;
+            }
+        }
+    };
     struct MidiEv { int64 pos; int note; float vel; bool on; int track; };
 
     void pushTuner (const float* d, int n)
@@ -289,18 +373,18 @@ private:
         for (int t = 0; t < MaxTracks; ++t)
         {
             auto& r = rec[(size_t) t];
-            if (r.buf.empty() || r.write < (int64) (sr * 0.05) || r.first == Renderer::noPos) { r = {}; continue; }
+            if (! r.armed || r.write < (int64) (sr * 0.05) || r.first == Renderer::noPos) { r.reset(); continue; }
             int64 start = r.first - comp, skip = 0;
             if (start < 0) { skip = -start; start = 0; }
             const int len = (int) (r.write - skip);
-            if (len <= 0) { r = {}; continue; }
+            if (len <= 0) { r.reset(); continue; }
             auto buf = std::make_shared<AudioBuffer<float>> (1, len);
-            buf->copyFrom (0, 0, r.buf.data() + skip, len);
+            r.copyTo (buf->getWritePointer (0), skip, len);
             Clip c; c.buf = buf; c.start = start; c.computePeaks();
             auto list = std::make_shared<ClipList> (*proj.tracks[(size_t) t].clips);
             list->push_back (std::move (c));
             setClips (t, list);
-            r = {};
+            r.reset();
             if (onClipsChanged) onClipsChanged (t);
         }
     }

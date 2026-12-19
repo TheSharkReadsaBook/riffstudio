@@ -26,6 +26,7 @@ TrackHeader::TrackHeader (MainComponent& m, int index) : idx (index), mc (m)
         mc.fillInputChoices (input, idx);
         input.onChange = [this] { mc.proj.tracks[(size_t) idx].inCh = input.getSelectedId() == 1 ? -1 : input.getSelectedId() - 2; };
         addAndMakeVisible (input);
+        addAndMakeVisible (inMeter);
     }
 
     for (auto* s : { &vol, &pan })
@@ -66,6 +67,7 @@ void TrackHeader::resized()
     input.setBounds (r2.withTrimmedLeft (2));
     r.removeFromTop (3);
     auto r3 = r.removeFromTop (20);
+    if (inMeter.isVisible()) inMeter.setBounds (getLocalBounds().removeFromBottom (4).reduced (8, 0));
     vol.setBounds (r3.removeFromLeft (r3.getWidth() * 6 / 10)); pan.setBounds (r3.withTrimmedLeft (6));
 }
 
@@ -167,7 +169,27 @@ void Timeline::paint (Graphics& g)
                     g.fillRect ((float) px, mid - h, 1.0f, h * 2);
                 }
             }
-            if (clips->empty())
+            Engine::LiveRec lr;
+            if (mc.eng.liveRecording (t, lr))
+            {
+                const float x = (float) ((double) lr.first / spp), w = (float) ((double) (lr.numPeaks * Clip::peakStep) / spp);
+                Rectangle<float> cr (x, (float) y + 3, jmax (2.0f, w), (float) rowH - 7);
+                g.setColour (Col::rec.withAlpha (0.25f)); g.fillRect (cr);
+                g.setColour (Col::rec); g.drawRect (cr, 1.0f);
+                g.setFont (Font (FontOptions (11.0f, Font::bold))); g.drawText (K ("● 녹음 중"), cr.reduced (4, 2).toNearestInt(), Justification::topLeft);
+                const float mid = cr.getCentreY(), amp = cr.getHeight() * 0.5f - 4;
+                const int px0 = jmax ((int) x, clipR.getX()), px1 = jmin ((int) (x + w), clipR.getRight());
+                for (int px = px0; px < px1; ++px)
+                {
+                    const double s0 = ((double) px - x) * spp, s1 = s0 + spp;
+                    const int64 i0 = (int64) (s0 / Clip::peakStep), i1 = jmax (i0 + 1, (int64) (s1 / Clip::peakStep));
+                    float m = 0;
+                    for (int64 i = i0; i < i1 && i < lr.numPeaks; ++i) m = jmax (m, lr.peaks[(size_t) i]);
+                    const float h = jmax (0.5f, jmin (1.0f, m) * amp);
+                    g.fillRect ((float) px, mid - h, 1.0f, h * 2);
+                }
+            }
+            else if (clips->empty())
             {
                 g.setColour (Colour (0xff5b636e)); g.setFont (12.0f);
                 g.drawText (tr.arm ? K ("● 녹음 대기 중 · R 키로 녹음") : K ("비어 있음 · ●로 녹음 대기"), 10, y, 400, rowH, Justification::centredLeft);
@@ -281,6 +303,10 @@ void FxPanel::rebuild (int t)
     track = t;
     boxes.clear();
     removeAllChildren();
+    content.removeAllChildren();
+    view.setViewedComponent (&content, false);
+    view.setScrollBarsShown (false, true);
+    addAndMakeVisible (view);
     if (! isPositiveAndBelow (t, MaxTracks)) return;
     auto& tr = mc.proj.tracks[(size_t) t];
 
@@ -329,7 +355,7 @@ void FxPanel::rebuild (int t)
         {
             auto& info = prmInfo[k];
             auto* s = b->knobs.add (new Slider (Slider::RotaryHorizontalVerticalDrag, Slider::TextBoxBelow));
-            s->setTextBoxStyle (Slider::TextBoxBelow, true, 70, 16);
+            s->setTextBoxStyle (Slider::TextBoxBelow, true, 58, 16);
             s->setRange (info.mn, info.mx, info.step);
             s->setValue (tr.fx[k], dontSendNotification);
             s->setDoubleClickReturnValue (true, info.def);
@@ -342,7 +368,7 @@ void FxPanel::rebuild (int t)
             l->setFont (FontOptions (12.0f));
             b->addAndMakeVisible (l);
         }
-        addAndMakeVisible (b);
+        content.addAndMakeVisible (b);
     }
     resized();
 }
@@ -355,10 +381,15 @@ void FxPanel::resized()
     preset.setBounds (top.removeFromRight (180));
     head.setBounds (top);
     r.removeFromTop (6);
-    const int cols = 4, rowsN = 2, gap = 8;
-    const int w = (r.getWidth() - gap * (cols - 1)) / cols, h = (r.getHeight() - gap) / rowsN;
+    view.setBounds (r);
+    const int rowsN = 2, gap = 8, cols = (boxes.size() + rowsN - 1) / rowsN;
+    if (cols == 0) return;
+    const int cw = jmax (r.getWidth(), cols * 210 + gap * (cols - 1));
+    const int ch = r.getHeight() - (cw > r.getWidth() ? view.getScrollBarThickness() : 0);
+    content.setSize (cw, ch);
+    const int w = (cw - gap * (cols - 1)) / cols, h = (ch - gap) / rowsN;
     for (int i = 0; i < boxes.size(); ++i)
-        boxes[i]->setBounds (r.getX() + (i % cols) * (w + gap), r.getY() + (i / cols) * (h + gap), w, h);
+        boxes[i]->setBounds ((i % cols) * (w + gap), (i / cols) * (h + gap), w, h);
 }
 
 //==============================================================================
@@ -613,6 +644,12 @@ InputPanel::InputPanel (MainComponent& m) : mc (m)
         addAndMakeVisible (c);
 }
 
+void InputPanel::restoreFromEngine()
+{
+    monitor.setToggleState (mc.eng.monitorOn, dontSendNotification);
+    offset.setValue (mc.eng.userOffsetMs.load(), dontSendNotification);
+}
+
 void InputPanel::rebuild (int t)
 {
     int target = -1;
@@ -654,9 +691,9 @@ void InputPanel::resized()
 
 //==============================================================================
 // MainComponent
-MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e) : dm (d), proj (p), eng (e)
+MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e, PropertiesFile& st) : dm (d), proj (p), eng (e), settings (st)
 {
-    for (auto* b : { &home, &play, &stopB, &recB, &addAudio, &addInst, &addDrum, &zOut, &zIn, &audioSet, &exportB, &saveB, &loadB }) { styleButton (*b); addAndMakeVisible (*b); }
+    for (auto* b : { &home, &play, &stopB, &recB, &addAudio, &addInst, &addDrum, &zOut, &zIn, &audioSet, &exportB, &saveB, &saveAsB, &loadB }) { styleButton (*b); addAndMakeVisible (*b); }
     for (auto* b : { &loop, &metro, &count }) { styleButton (*b, true); addAndMakeVisible (*b); }
     recB.setColour (TextButton::buttonOnColourId, Col::rec);
     loop.setToggleState (proj.loop, dontSendNotification);
@@ -676,7 +713,8 @@ MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e) : dm
     zOut.onClick = [this] { timeline.pxPerBar = jmax (20.0f, timeline.pxPerBar / 1.4f); timeline.updateSize(); timeline.repaint(); };
     audioSet.onClick = [this] { openAudioSettings(); };
     exportB.onClick = [this] { exportWav(); };
-    saveB.onClick = [this] { saveProject(); };
+    saveB.onClick = [this] { saveProject (false); };
+    saveAsB.onClick = [this] { saveProject (true); };
     loadB.onClick = [this] { loadProject(); };
 
     lcd.setFont (Font (FontOptions (Font::getDefaultMonospacedFontName(), 20.0f, Font::bold)));
@@ -729,6 +767,17 @@ MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e) : dm
 
     rebuildTracks();
     for (int i : rows()) if (proj.tracks[(size_t) i].type == TrackType::audio) { select (i); break; }
+    // 저장된 환경 설정 복원
+    eng.monitorOn = settings.getBoolValue ("monitor", true);
+    eng.userOffsetMs = settings.getIntValue ("offsetMs", 0);
+    timeline.pxPerBar = (float) settings.getDoubleValue ("zoom", 140.0);
+    inputP.restoreFromEngine();
+
+    // 마지막 프로젝트 다시 열기
+    savedHash = projectHash();
+    const File last (settings.getValue ("lastProject"));
+    if (last.existsAsFile()) loadProjectFile (last);
+
     setWantsKeyboardFocus (true);
     setSize (1400, 900);
     startTimerHz (30);
@@ -736,8 +785,10 @@ MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e) : dm
 
 MainComponent::~MainComponent() { dm.removeChangeListener (this); }
 
-void MainComponent::changeListenerCallback (ChangeBroadcaster*)
+void MainComponent::changeListenerCallback (ChangeBroadcaster* src)
 {
+    if (src != nullptr)
+        if (auto xml = dm.createStateXml()) { settings.setValue ("audio", xml.get()); settings.saveIfNeeded(); }
     String s;
     if (auto* d = dm.getCurrentAudioDevice())
     {
@@ -776,9 +827,41 @@ void MainComponent::fillInputChoices (ComboBox& c, int track)
     c.setSelectedId (ch < 0 ? 1 : ch + 2, dontSendNotification);
 }
 
+namespace
+{
+    // JUCE 기본 설정 화면 + 테스트 버튼을 듣기 좋은 차임으로 바꿈
+    struct AudioSettingsPanel : Component, Timer
+    {
+        AudioSettingsPanel (AudioDeviceManager& d, Engine& e) : sel (d, 1, 8, 2, 2, true, false, false, false), eng (e)
+        {
+            addAndMakeVisible (sel);
+            hook();
+            startTimer (300);
+        }
+        void resized() override { sel.setBounds (getLocalBounds()); }
+        void timerCallback() override { hook(); }
+        void hook() { hookIn (sel); }
+        void hookIn (Component& c)
+        {
+            for (auto* ch : c.getChildren())
+            {
+                if (auto* b = dynamic_cast<TextButton*> (ch))
+                    if (b->getButtonText() == "Test" || b->getButtonText() == K ("테스트 소리"))
+                    {
+                        if (b->getButtonText() != K ("테스트 소리")) { b->setButtonText (K ("테스트 소리")); b->changeWidthToFitText(); }
+                        b->onClick = [this] { eng.chimeRequest = true; };
+                    }
+                hookIn (*ch);
+            }
+        }
+        AudioDeviceSelectorComponent sel;
+        Engine& eng;
+    };
+}
+
 void MainComponent::openAudioSettings()
 {
-    auto* sc = new AudioDeviceSelectorComponent (dm, 1, 8, 2, 2, true, false, false, false);
+    auto* sc = new AudioSettingsPanel (dm, eng);
     sc->setSize (560, 520);
     DialogWindow::LaunchOptions o;
     o.content.setOwned (sc);
@@ -924,9 +1007,9 @@ void MainComponent::resized()
     mMeter.setBounds (r1.removeFromLeft (jmin (100, r1.getWidth())).withSizeKeepingCentre (jmin (100, r1.getWidth()), 12));
     top.removeFromTop (6);
     auto r2 = top;
-    for (auto* b : { &addAudio, &addInst, &addDrum, &zOut, &zIn, &audioSet, &exportB, &saveB, &loadB })
+    for (auto* b : { &addAudio, &addInst, &addDrum, &zOut, &zIn, &audioSet, &exportB, &saveB, &saveAsB, &loadB })
     {
-        b->setBounds (r2.removeFromLeft (b == &zOut || b == &zIn ? 32 : b == &exportB ? 110 : b == &audioSet ? 96 : 76));
+        b->setBounds (r2.removeFromLeft (b == &zOut || b == &zIn ? 32 : b == &exportB ? 110 : b == &audioSet || b == &saveAsB ? 100 : 70));
         r2.removeFromLeft (b == &addDrum || b == &zIn ? 14 : 4);
     }
     status.setBounds (r2);
@@ -950,6 +1033,12 @@ void MainComponent::timerCallback()
 
     if (eng.checkReachedEnd()) { eng.stop(); timeline.repaint(); status.setText ({}, dontSendNotification); }
     eng.pollMidiEvents();
+    if (eng.serviceRecording())
+    {
+        bars.setValue (proj.bars, dontSendNotification);
+        refreshAll();
+        instP.roll.updateSize();
+    }
 
     if (pos < 0) lcd.setText (K ("카운트인 ") + String ((int) std::ceil ((double) -pos / (sps * 4))), dontSendNotification);
     else
@@ -990,6 +1079,14 @@ void MainComponent::timerCallback()
     }
 
     mMeter.setLevel (eng.outPeak);
+    for (auto* h : headers) if (h->inMeter.isVisible()) h->inMeter.setLevel (eng.trackInPeak[(size_t) h->idx]);
+    if (eng.isRecording())
+    {
+        timeline.repaint();
+        recB.setColour (TextButton::buttonOnColourId, (frame / 15) % 2 ? Col::rec : Col::rec.darker (0.6f));
+        recB.setButtonText (K ("● 녹음 중"));
+    }
+    else if (recB.getButtonText() != K ("● 녹음")) { recB.setButtonText (K ("● 녹음")); recB.setColour (TextButton::buttonOnColourId, Col::rec); }
     inputP.meter.setLevel (eng.inPeak);
 
     // 튜너
@@ -1003,7 +1100,9 @@ void MainComponent::timerCallback()
             else { std::move (tunerBuf.begin() + got, tunerBuf.end(), tunerBuf.begin()); std::copy (fresh.begin(), fresh.begin() + got, tunerBuf.end() - got); }
         }
     }
-    if (++frame % 3 == 0 && tabs.getCurrentTabIndex() == 3)
+    ++frame;
+    if (frame % 15 == 0) updateTitle();
+    if (frame % 3 == 0 && tabs.getCurrentTabIndex() == 3)
     {
         const auto* b = tunerBuf.data(); const int N = (int) tunerBuf.size();
         double rms = 0; for (int i = 0; i < N; ++i) rms += b[i] * b[i]; rms = std::sqrt (rms / N);
@@ -1082,52 +1181,85 @@ void MainComponent::exportWav()
         });
 }
 
-void MainComponent::saveProject()
+var MainComponent::projectToVar() const
+{
+    auto* root = new DynamicObject();
+    root->setProperty ("app", "riffstudio"); root->setProperty ("version", 1);
+    root->setProperty ("bpm", proj.bpm.load()); root->setProperty ("bars", proj.bars.load());
+    root->setProperty ("loop", proj.loop.load()); root->setProperty ("metro", proj.metro.load()); root->setProperty ("countIn", proj.countIn.load());
+    root->setProperty ("master", proj.master.load()); root->setProperty ("swing", proj.swing.load());
+    Array<var> pats, arr;
+    for (int p = 0; p < NumPat; ++p) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) pats.add (proj.pat[p][i][s].load());
+    for (int b = 0; b < MaxBars; ++b) arr.add (proj.arr[b].load());
+    root->setProperty ("patterns", pats); root->setProperty ("arrangement", arr);
+    Array<var> tracks;
+    for (int t : rows())
+    {
+        auto& tr = proj.tracks[(size_t) t];
+        auto* o = new DynamicObject();
+        o->setProperty ("type", (int) tr.type); o->setProperty ("name", tr.name);
+        o->setProperty ("vol", tr.vol.load()); o->setProperty ("pan", tr.pan.load()); o->setProperty ("mute", tr.mute.load()); o->setProperty ("solo", tr.solo.load());
+        o->setProperty ("arm", tr.arm.load()); o->setProperty ("inCh", tr.inCh.load()); o->setProperty ("inGain", tr.inGainDb.load());
+        auto* fx = new DynamicObject(); for (int i = 0; i < NumPrm; ++i) fx->setProperty (prmInfo[i].id, tr.fx[i]);
+        o->setProperty ("fx", var (fx));
+        auto* sy = new DynamicObject(); for (int i = 0; i < NumSyn; ++i) sy->setProperty (synInfo[i].id, tr.s (i));
+        o->setProperty ("synth", var (sy));
+        Array<var> notes; for (auto& n : *tr.notes) notes.add (Array<var> { n.step, n.len, n.pitch, n.vel });
+        o->setProperty ("notes", notes);
+        Array<var> clips; int ci = 0;
+        for (auto& c : *tr.clips)
+        {
+            auto* co = new DynamicObject();
+            co->setProperty ("file", "track" + String (t) + "_clip" + String (ci++) + ".wav");
+            co->setProperty ("start", (int64) c.start);
+            co->setProperty ("length", c.buf->getNumSamples());
+            clips.add (var (co));
+        }
+        o->setProperty ("clips", clips);
+        tracks.add (var (o));
+    }
+    root->setProperty ("tracks", tracks);
+    return var (root);
+}
+
+bool MainComponent::writeProject (const File& dir)
+{
+    if (! dir.isDirectory() && ! dir.createDirectory()) return false;
+    const auto v = projectToVar();
+    // 녹음 WAV 저장
+    for (int t : rows())
+    {
+        int ci = 0;
+        for (auto& c : *proj.tracks[(size_t) t].clips)
+            writeWav (dir.getChildFile ("track" + String (t) + "_clip" + String (ci++) + ".wav"), *c.buf, sr(), 32);
+    }
+    if (! dir.getChildFile ("project.riff.json").replaceWithText (JSON::toString (v))) return false;
+    projectDir = dir;
+    savedHash = JSON::toString (v, true);
+    settings.setValue ("lastProject", dir.getChildFile ("project.riff.json").getFullPathName());
+    settings.saveIfNeeded();
+    updateTitle();
+    status.setText (K ("저장 완료: ") + dir.getFullPathName(), dontSendNotification);
+    return true;
+}
+
+void MainComponent::saveProject (bool askFolder, std::function<void (bool)> done)
 {
     if (eng.isPlaying()) eng.stop();
-    chooser = std::make_unique<FileChooser> (K ("프로젝트 폴더 선택 (새 폴더를 만들어 고르세요)"), File::getSpecialLocation (File::userMusicDirectory));
+    if (! askFolder && projectDir.isDirectory())
+    {
+        const bool ok = writeProject (projectDir);
+        if (done) done (ok);
+        return;
+    }
+    chooser = std::make_unique<FileChooser> (K ("저장할 폴더 선택 (곡마다 새 폴더를 만들어 고르세요)"),
+                                             projectDir.isDirectory() ? projectDir : File::getSpecialLocation (File::userMusicDirectory));
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
-        [this] (const FileChooser& fc)
+        [this, done] (const FileChooser& fc)
         {
             const auto dir = fc.getResult();
-            if (dir == File()) return;
-            auto* root = new DynamicObject();
-            root->setProperty ("app", "riffstudio"); root->setProperty ("version", 1);
-            root->setProperty ("bpm", proj.bpm.load()); root->setProperty ("bars", proj.bars.load());
-            root->setProperty ("loop", proj.loop.load()); root->setProperty ("metro", proj.metro.load()); root->setProperty ("countIn", proj.countIn.load());
-            root->setProperty ("master", proj.master.load()); root->setProperty ("swing", proj.swing.load());
-            Array<var> pats, arr;
-            for (int p = 0; p < NumPat; ++p) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) pats.add (proj.pat[p][i][s].load());
-            for (int b = 0; b < MaxBars; ++b) arr.add (proj.arr[b].load());
-            root->setProperty ("patterns", pats); root->setProperty ("arrangement", arr);
-            Array<var> tracks;
-            for (int t : rows())
-            {
-                auto& tr = proj.tracks[(size_t) t];
-                auto* o = new DynamicObject();
-                o->setProperty ("type", (int) tr.type); o->setProperty ("name", tr.name);
-                o->setProperty ("vol", tr.vol.load()); o->setProperty ("pan", tr.pan.load()); o->setProperty ("mute", tr.mute.load()); o->setProperty ("solo", tr.solo.load());
-                o->setProperty ("arm", tr.arm.load()); o->setProperty ("inCh", tr.inCh.load()); o->setProperty ("inGain", tr.inGainDb.load());
-                auto* fx = new DynamicObject(); for (int i = 0; i < NumPrm; ++i) fx->setProperty (prmInfo[i].id, tr.fx[i]);
-                o->setProperty ("fx", var (fx));
-                auto* sy = new DynamicObject(); for (int i = 0; i < NumSyn; ++i) sy->setProperty (synInfo[i].id, tr.s (i));
-                o->setProperty ("synth", var (sy));
-                Array<var> notes; for (auto& n : *tr.notes) notes.add (Array<var> { n.step, n.len, n.pitch, n.vel });
-                o->setProperty ("notes", notes);
-                Array<var> clips; int ci = 0;
-                for (auto& c : *tr.clips)
-                {
-                    const String fn = "track" + String (t) + "_clip" + String (ci++) + ".wav";
-                    writeWav (dir.getChildFile (fn), *c.buf, sr(), 32);
-                    auto* co = new DynamicObject(); co->setProperty ("file", fn); co->setProperty ("start", (int64) c.start);
-                    clips.add (var (co));
-                }
-                o->setProperty ("clips", clips);
-                tracks.add (var (o));
-            }
-            root->setProperty ("tracks", tracks);
-            dir.getChildFile ("project.riff.json").replaceWithText (JSON::toString (var (root)));
-            status.setText (K ("저장 완료: ") + dir.getFullPathName(), dontSendNotification);
+            const bool ok = dir != File() && writeProject (dir);
+            if (done) done (ok);
         });
 }
 
@@ -1136,57 +1268,98 @@ void MainComponent::loadProject()
     if (eng.isPlaying()) eng.stop();
     chooser = std::make_unique<FileChooser> (K ("프로젝트 열기"), File::getSpecialLocation (File::userMusicDirectory), "*.riff.json");
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-        [this] (const FileChooser& fc)
+        [this] (const FileChooser& fc) { const auto f = fc.getResult(); if (f.existsAsFile()) loadProjectFile (f); });
+}
+
+bool MainComponent::loadProjectFile (const File& f)
+{
+    const auto v = JSON::parse (f);
+    if (v["app"].toString() != "riffstudio") { status.setText (K ("RiffStudio 프로젝트 파일이 아니에요"), dontSendNotification); return false; }
+    if (eng.isPlaying()) eng.stop();
+    AudioFormatManager fm; fm.registerBasicFormats();
+    struct Loaded { var o; std::shared_ptr<ClipList> clips; std::shared_ptr<NoteList> notes; };
+    std::vector<Loaded> loaded;
+    if (auto* ts = v["tracks"].getArray())
+        for (auto& o : *ts)
         {
-            const auto f = fc.getResult();
-            if (! f.existsAsFile()) return;
-            const auto v = JSON::parse (f);
-            if (v["app"].toString() != "riffstudio") { status.setText (K ("RiffStudio 프로젝트 파일이 아니에요"), dontSendNotification); return; }
-            AudioFormatManager fm; fm.registerBasicFormats();
-            struct Loaded { var o; std::shared_ptr<ClipList> clips; std::shared_ptr<NoteList> notes; };
-            std::vector<Loaded> loaded;
-            for (auto& o : *v["tracks"].getArray())
-            {
-                Loaded l { o, std::make_shared<ClipList>(), std::make_shared<NoteList>() };
-                if (auto* cs = o["clips"].getArray())
-                    for (auto& c : *cs)
-                        if (auto rd = std::unique_ptr<AudioFormatReader> (fm.createReaderFor (f.getSiblingFile (c["file"].toString()))))
-                        {
-                            auto buf = std::make_shared<AudioBuffer<float>> (1, (int) rd->lengthInSamples);
-                            rd->read (buf.get(), 0, (int) rd->lengthInSamples, 0, true, false);
-                            Clip cl; cl.buf = buf; cl.start = (int64) c["start"]; cl.computePeaks();
-                            l.clips->push_back (std::move (cl));
-                        }
-                if (auto* ns = o["notes"].getArray())
-                    for (auto& n : *ns) l.notes->push_back ({ (int) n[0], (int) n[1], (int) n[2], (float) n[3] });
-                loaded.push_back (std::move (l));
-            }
-            {
-                const SpinLock::ScopedLockType sl (proj.lock);
-                for (auto& t : proj.tracks) t.active = false;
-                proj.bpm = (double) v["bpm"]; proj.bars = (int) v["bars"]; proj.loop = (bool) v["loop"]; proj.metro = (bool) v["metro"];
-                proj.countIn = (bool) v["countIn"]; proj.master = (float) v["master"]; proj.swing = (float) v["swing"];
-                if (auto* p = v["patterns"].getArray()) { int k = 0; for (int a = 0; a < NumPat; ++a) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) proj.pat[a][i][s] = (float) (*p)[k++]; }
-                if (auto* a = v["arrangement"].getArray()) for (int b = 0; b < jmin (MaxBars, a->size()); ++b) proj.arr[b] = (int) (*a)[b];
-                for (auto& l : loaded)
-                {
-                    const int t = proj.addTrack ((TrackType) (int) l.o["type"], l.o["name"].toString());
-                    if (t < 0) break;
-                    auto& tr = proj.tracks[(size_t) t];
-                    tr.vol = (float) l.o["vol"]; tr.pan = (float) l.o["pan"]; tr.mute = (bool) l.o["mute"]; tr.solo = (bool) l.o["solo"];
-                    tr.arm = (bool) l.o["arm"]; tr.inCh = (int) l.o["inCh"]; tr.inGainDb = (float) l.o["inGain"];
-                    for (int i = 0; i < NumPrm; ++i) if (l.o["fx"].hasProperty (prmInfo[i].id)) tr.fx.set (i, (float) l.o["fx"][prmInfo[i].id]);
-                    for (int i = 0; i < NumSyn; ++i) if (l.o["synth"].hasProperty (synInfo[i].id)) tr.syn[(size_t) i] = (float) l.o["synth"][synInfo[i].id];
-                    tr.clips = l.clips; tr.notes = l.notes;
-                }
-            }
-            bpm.setValue (proj.bpm, dontSendNotification); bars.setValue (proj.bars, dontSendNotification); master.setValue (proj.master, dontSendNotification);
-            loop.setToggleState (proj.loop, dontSendNotification); metro.setToggleState (proj.metro, dontSendNotification); count.setToggleState (proj.countIn, dontSendNotification);
-            eng.locate (0);
-            selClipTrack = -1; sel = -1;
-            rebuildTracks();
-            if (! rows().empty()) select (rows().front());
-            instP.roll.updateSize();
-            status.setText (K ("불러옴: ") + f.getFileName(), dontSendNotification);
-        });
+            Loaded l { o, std::make_shared<ClipList>(), std::make_shared<NoteList>() };
+            if (auto* cs = o["clips"].getArray())
+                for (auto& c : *cs)
+                    if (auto rd = std::unique_ptr<AudioFormatReader> (fm.createReaderFor (f.getSiblingFile (c["file"].toString()))))
+                    {
+                        auto buf = std::make_shared<AudioBuffer<float>> (1, (int) rd->lengthInSamples);
+                        rd->read (buf.get(), 0, (int) rd->lengthInSamples, 0, true, false);
+                        Clip cl; cl.buf = buf; cl.start = (int64) c["start"]; cl.computePeaks();
+                        l.clips->push_back (std::move (cl));
+                    }
+            if (auto* ns = o["notes"].getArray())
+                for (auto& n : *ns) l.notes->push_back ({ (int) n[0], (int) n[1], (int) n[2], (float) n[3] });
+            loaded.push_back (std::move (l));
+        }
+    {
+        const SpinLock::ScopedLockType sl (proj.lock);
+        for (auto& t : proj.tracks) t.active = false;
+        proj.bpm = (double) v["bpm"]; proj.bars = jlimit (1, MaxBars, (int) v["bars"]); proj.loop = (bool) v["loop"]; proj.metro = (bool) v["metro"];
+        proj.countIn = (bool) v["countIn"]; proj.master = (float) v["master"]; proj.swing = (float) v["swing"];
+        if (auto* p = v["patterns"].getArray()) { int k = 0; for (int a = 0; a < NumPat; ++a) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) if (k < p->size()) proj.pat[a][i][s] = (float) (*p)[k++]; }
+        if (auto* a = v["arrangement"].getArray()) for (int b = 0; b < jmin (MaxBars, a->size()); ++b) proj.arr[b] = (int) (*a)[b];
+        for (auto& l : loaded)
+        {
+            const int t = proj.addTrack ((TrackType) (int) l.o["type"], l.o["name"].toString());
+            if (t < 0) break;
+            auto& tr = proj.tracks[(size_t) t];
+            tr.vol = (float) l.o["vol"]; tr.pan = (float) l.o["pan"]; tr.mute = (bool) l.o["mute"]; tr.solo = (bool) l.o["solo"];
+            tr.arm = (bool) l.o["arm"]; tr.inCh = (int) l.o["inCh"]; tr.inGainDb = (float) l.o["inGain"];
+            for (int i = 0; i < NumPrm; ++i) if (l.o["fx"].hasProperty (prmInfo[i].id)) tr.fx.set (i, (float) l.o["fx"][prmInfo[i].id]);
+            for (int i = 0; i < NumSyn; ++i) if (l.o["synth"].hasProperty (synInfo[i].id)) tr.syn[(size_t) i] = (float) l.o["synth"][synInfo[i].id];
+            tr.clips = l.clips; tr.notes = l.notes;
+        }
+    }
+    bpm.setValue (proj.bpm, dontSendNotification); bars.setValue (proj.bars, dontSendNotification); master.setValue (proj.master, dontSendNotification);
+    loop.setToggleState (proj.loop, dontSendNotification); metro.setToggleState (proj.metro, dontSendNotification); count.setToggleState (proj.countIn, dontSendNotification);
+    eng.locate (0);
+    selClipTrack = -1; sel = -1;
+    rebuildTracks();
+    if (! rows().empty()) select (rows().front());
+    instP.roll.updateSize();
+    projectDir = f.getParentDirectory();
+    savedHash = projectHash();
+    settings.setValue ("lastProject", f.getFullPathName());
+    settings.saveIfNeeded();
+    updateTitle();
+    status.setText (K ("불러옴: ") + projectDir.getFileName(), dontSendNotification);
+    return true;
+}
+
+void MainComponent::updateTitle()
+{
+    if (auto* w = findParentComponentOfClass<DocumentWindow>())
+    {
+        String t = "RiffStudio - " + (projectDir.isDirectory() ? projectDir.getFileName() : K ("새 곡"));
+        if (isDirty()) t << " *";
+        if (w->getName() != t) w->setName (t);
+    }
+}
+
+void MainComponent::requestQuit()
+{
+    auto quitNow = [this]
+    {
+        settings.setValue ("monitor", eng.monitorOn.load());
+        settings.setValue ("offsetMs", eng.userOffsetMs.load());
+        settings.setValue ("zoom", timeline.pxPerBar);
+        settings.saveIfNeeded();
+        JUCEApplication::getInstance()->quit();
+    };
+    if (eng.isPlaying()) eng.stop();
+    if (! isDirty()) { quitNow(); return; }
+    const auto opts = MessageBoxOptions{}.withIconType (MessageBoxIconType::QuestionIcon).withTitle ("RiffStudio")
+                                         .withMessage (K ("바뀐 내용을 저장할까요?"))
+                                         .withButton (K ("저장"), 1).withButton (K ("저장 안 함"), 2).withButton (K ("취소"), 0)
+                                         .withAssociatedComponent (this);
+    AlertWindow::showAsync (opts, [this, quitNow] (int r)
+    {
+        if (r == 1) saveProject (false, [quitNow] (bool ok) { if (ok) quitNow(); });
+        else if (r == 2) quitNow();
+    });
 }

@@ -58,7 +58,7 @@ private:
 };
 
 class MainComponent;
-void writeWav (const File& f, const AudioBuffer<float>& b, double rate, int bits);
+bool writeWav (const File& f, const AudioBuffer<float>& b, double rate, int bits);
 AudioBuffer<float> renderMixdown (Project& proj, double rate);
 
 //==============================================================================
@@ -155,7 +155,7 @@ private:
     int cur = 0, playStep = -1;
     TextButton patBtn[NumPat], clear { K ("패턴 지우기") }, copy { K ("복사") }, paste { K ("붙여넣기") };
     Slider swing; Label swingL, hint;
-    float clip[NumInst][Steps] {}; bool hasClip = false;
+    float clip[NumInst][MaxSteps] {}; bool hasClip = false;
 };
 
 //==============================================================================
@@ -214,15 +214,29 @@ public:
         if (freq <= 0) { g.setColour (Col::dim); g.setFont (26.0f); g.drawText ("-", r, Justification::centred); return; }
         const double m = 69 + 12 * std::log2 (freq / 440.0);
         const int note = (int) std::lround (m); const int cents = (int) std::lround ((m - note) * 100);
-        const bool ok = std::abs (cents) <= 4;
+        const bool ok = std::abs (cents) <= 5;
         g.setColour (ok ? Col::ac : Col::ink); g.setFont (Font (FontOptions (40.0f, Font::bold)));
         g.drawText (String (names[(note % 12 + 12) % 12]) + String (note / 12 - 1), r.removeFromLeft (r.getWidth() / 2), Justification::centred);
         g.setColour (Col::dim); g.setFont (14.0f);
-        g.drawText (String (freq, 1) + " Hz  " + (cents > 0 ? "+" : "") + String (cents) + " cent", r, Justification::centred);
+        auto info = r.removeFromBottom (16);
+        g.drawText (String (freq, 1) + " Hz   " + (cents > 0 ? "+" : "") + String (cents) + K (" 센트"), r, Justification::centred);
+        g.setColour (ok ? Col::ac : Col::warn);
+        g.drawText (ok ? K ("맞음") : cents > 0 ? K ("조금 높아요 (줄을 풀어 주세요)") : K ("조금 낮아요 (줄을 조여 주세요)"), info, Justification::centred);
+        // 센트 눈금: 가운데(0)가 정확, 초록 칸은 ±5센트 (귀로 거의 구분 안 되는 범위)
         g.setColour (Colours::black); g.fillRoundedRectangle (bar.toFloat(), 9);
-        g.setColour (Col::ac.withAlpha (0.5f)); g.fillRect (bar.withSizeKeepingCentre (bar.getWidth() / 12, bar.getHeight()));
-        const float x = (float) bar.getX() + (float) bar.getWidth() * (0.5f + (float) jlimit (-50, 50, cents) / 100.0f);
-        g.setColour (Colours::white); g.fillRect (x - 2, (float) bar.getY() - 3, 4.0f, (float) bar.getHeight() + 6);
+        const auto cx = [&] (float c) { return (float) bar.getX() + (float) bar.getWidth() * (0.5f + c / 100.0f); };
+        g.setColour (Col::ac.withAlpha (0.35f)); g.fillRect (Rectangle<float>::leftTopRightBottom (cx (-5), (float) bar.getY(), cx (5), (float) bar.getBottom()));
+        g.setFont (10.0f);
+        for (int c = -50; c <= 50; c += 5)
+        {
+            g.setColour (c == 0 ? Colours::white : Col::dim.withAlpha (0.6f));
+            const float h = c == 0 ? (float) bar.getHeight() : c % 25 == 0 ? 8.0f : 4.0f;
+            g.fillRect (cx ((float) c) - (c == 0 ? 1.0f : 0.5f), (float) bar.getBottom() - h, c == 0 ? 2.0f : 1.0f, h);
+        }
+        for (int c : { -50, -25, 25, 50 })
+        { g.setColour (Col::dim); g.drawText ((c > 0 ? "+" : "") + String (c), (int) cx ((float) c) - 15, bar.getY() - 14, 30, 12, Justification::centred); }
+        const float x = cx ((float) jlimit (-50, 50, cents));
+        g.setColour (ok ? Col::ac : Col::warn); g.fillRoundedRectangle (x - 3, (float) bar.getY() - 4, 6.0f, (float) bar.getHeight() + 8, 2.0f);
     }
 private:
     float freq = 0;
@@ -253,6 +267,9 @@ class MainComponent : public Component, private Timer, private ChangeListener
 public:
     MainComponent (AudioDeviceManager& dm, Project& p, Engine& e, PropertiesFile& settings);
     void requestQuit();
+    bool loadProjectFile (const File& f);
+    bool writeProject (const File& file);
+    String projectHash() const { return JSON::toString (projectToVar(), true); }
     ~MainComponent() override;
 
     AudioDeviceManager& dm; Project& proj; Engine& eng; PropertiesFile& settings;
@@ -284,19 +301,19 @@ private:
     void exportWav();
     void saveProject (bool askFolder, std::function<void (bool)> done = {});
     void loadProject();
-    bool loadProjectFile (const File& f);
-    bool writeProject (const File& dir);
     var projectToVar() const;
-    String projectHash() const { return JSON::toString (projectToVar(), true); }
     bool isDirty() const { return projectHash() != savedHash; }
     void updateTitle();
-    File projectDir;
+    void syncSigCombo();
+    File projectFile;
+    File lastFolder() const;
     String savedHash;
     void setBars (int n);
 
     TextButton home { K ("처음") }, play { K ("▶ 재생") }, stopB { K ("■ 정지") }, recB { K ("● 녹음") };
     Label lcd, bpmL, barsL, masterL;
     Slider bpm, bars, master;
+    ComboBox sig;
     TextButton loop { K ("루프") }, metro { K ("메트로놈") }, count { K ("카운트인") };
     Meter mMeter;
     TextButton addAudio { K ("+ 오디오") }, addInst { K ("+ 악기") }, addDrum { K ("+ 드럼") }, zOut { "-" }, zIn { "+" };

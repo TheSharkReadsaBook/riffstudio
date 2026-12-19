@@ -194,7 +194,7 @@ public:
         rt.recordMode = record;
         rt.reachedEnd = false;
         recStartPos = start;
-        if (record && proj.countIn) start -= (int64) std::llround (proj.samplesPerStep (sr) * Steps);
+        if (record && proj.countIn) start -= proj.barLength (sr);
         rt.locate (start);
         recording = record;
         rt.playing = true;
@@ -235,7 +235,7 @@ public:
             if (r.armed)
                 while ((int64) r.owned.size() * Rec::chunk < r.write.load() + 2 * Rec::chunk && (int64) r.owned.size() < Rec::maxChunks)
                     r.grow();
-        const int64 barLen = (int64) (proj.samplesPerStep (sr) * Steps);
+        const int64 barLen = proj.barLength (sr);
         if (rt.uiPos.load() > proj.songLength (sr) - 2 * barLen && proj.bars < MaxBars)
         {
             const SpinLock::ScopedLockType sl (proj.lock);
@@ -360,7 +360,7 @@ private:
         if (! tr.active || tr.type != TrackType::inst || ! tr.arm) return;
         const int s0 = (int) std::llround ((double) st.pos / sps);
         const int s1 = (int) std::llround ((double) e.pos / sps);
-        if (s0 >= proj.bars * Steps) return;
+        if (s0 >= proj.bars * proj.stepsPerBar()) return;
         auto nl = std::make_shared<NoteList> (*tr.notes);
         nl->push_back ({ s0, jmax (1, s1 - s0), st.note, st.vel });
         setNotes (st.track, nl);

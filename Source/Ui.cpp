@@ -88,7 +88,7 @@ void TrackHeader::mouseDown (const MouseEvent&) { mc.select (idx); }
 
 //==============================================================================
 // Timeline
-double Timeline::samplesPerPixel() const { return mc.samplesPerStep() * Steps / pxPerBar; }
+double Timeline::samplesPerPixel() const { return mc.samplesPerStep() * mc.proj.stepsPerBar() / pxPerBar; }
 int64 Timeline::snap (int64 p, bool free) const
 {
     if (free) return jmax ((int64) 0, p);
@@ -105,7 +105,7 @@ void Timeline::updateSize()
 void Timeline::paint (Graphics& g)
 {
     auto& proj = mc.proj;
-    const int bars = proj.bars;
+    const int bars = proj.bars, beats = proj.sigNum, spbar = proj.stepsPerBar();
     const float B = pxPerBar;
     const auto clipR = g.getClipBounds();
     g.fillAll (Colour (0xff0d0f12));
@@ -121,7 +121,7 @@ void Timeline::paint (Graphics& g)
         if (b < bars)
         {
             g.setColour (Col::dim); g.drawText (String (b + 1), (int) x + 4, 2, 40, 14, Justification::left);
-            for (int q = 1; q < 4; ++q) { g.setColour (Colour (0xff4a515c)); g.drawVerticalLine ((int) (x + (float) q * B / 4), 18, (float) rulerH); }
+            for (int q = 1; q < beats; ++q) { g.setColour (Colour (0xff4a515c)); g.drawVerticalLine ((int) (x + (float) q * B / (float) beats), 18, (float) rulerH); }
         }
     }
 
@@ -136,10 +136,10 @@ void Timeline::paint (Graphics& g)
         g.setColour (mc.sel == t ? Colour (0xff15181c) : Colour (0xff0f1114)); g.fillRect (0, y, getWidth(), rowH - 1);
         g.setColour (Colour (0xff0a0b0d)); g.fillRect ((int) (B * (float) bars), y, getWidth(), rowH - 1);
         for (int b = 0; b < bars; ++b)
-            for (int q = 0; q < 4; ++q)
+            for (int q = 0; q < beats; ++q)
             {
                 g.setColour (q ? Colour (0xff1d2127) : Colour (0xff2c323b));
-                g.drawVerticalLine ((int) ((float) b * B + (float) q * B / 4), (float) y, (float) (y + rowH - 1));
+                g.drawVerticalLine ((int) ((float) b * B + (float) q * B / (float) beats), (float) y, (float) (y + rowH - 1));
             }
         g.setColour (Col::line); g.drawHorizontalLine (y + rowH - 1, 0, (float) getWidth());
         const auto col = Col::forType (tr.type);
@@ -208,11 +208,11 @@ void Timeline::paint (Graphics& g)
                 g.setColour (col); g.drawRect (cr, 1.0f);
                 g.setFont (Font (FontOptions (14.0f, Font::bold))); g.drawText (String::charToString ((juce_wchar) ('A' + pid)), (int) x + 8, y + 5, 20, 16, Justification::left);
                 for (int i = 0; i < NumInst; ++i)
-                    for (int s = 0; s < Steps; ++s)
+                    for (int s = 0; s < spbar; ++s)
                         if (const float v = proj.pat[pid][i][s]; v > 0)
                         {
                             g.setColour (col.withAlpha (0.4f + v * 0.6f));
-                            g.fillRect (x + 4 + (float) s * (B - 8) / Steps, (float) y + 24 + (float) i * rh, jmax (2.0f, (B - 8) / Steps - 2), jmax (2.0f, rh - 1));
+                            g.fillRect (x + 4 + (float) s * (B - 8) / (float) spbar, (float) y + 24 + (float) i * rh, jmax (2.0f, (B - 8) / (float) spbar - 2), jmax (2.0f, rh - 1));
                         }
             }
         }
@@ -221,7 +221,7 @@ void Timeline::paint (Graphics& g)
             const auto notes = tr.notes;
             int lo = 36, hi = 60;
             for (auto& n : *notes) { lo = jmin (lo, n.pitch); hi = jmax (hi, n.pitch); }
-            const float rh = (float) (rowH - 8) / (float) (hi - lo + 1), sw = B / Steps;
+            const float rh = (float) (rowH - 8) / (float) (hi - lo + 1), sw = B / (float) proj.stepsPerBar();
             g.setColour (col);
             for (auto& n : *notes) g.fillRect ((float) n.step * sw + 1, (float) y + 4 + (float) (hi - n.pitch) * rh, jmax (2.0f, (float) n.len * sw - 2), jmax (2.0f, rh));
             if (notes->empty())
@@ -404,9 +404,9 @@ DrumPanel::DrumPanel (MainComponent& m) : mc (m)
         addAndMakeVisible (patBtn[i]);
     }
     for (auto* b : { &clear, &copy, &paste }) { styleButton (*b); addAndMakeVisible (*b); }
-    clear.onClick = [this] { for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) mc.proj.pat[cur][i][s] = 0; repaint(); mc.refreshAll(); };
-    copy.onClick = [this] { for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) clip[i][s] = mc.proj.pat[cur][i][s]; hasClip = true; };
-    paste.onClick = [this] { if (! hasClip) return; for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) mc.proj.pat[cur][i][s] = clip[i][s]; repaint(); mc.refreshAll(); };
+    clear.onClick = [this] { for (int i = 0; i < NumInst; ++i) for (int s = 0; s < MaxSteps; ++s) mc.proj.pat[cur][i][s] = 0; repaint(); mc.refreshAll(); };
+    copy.onClick = [this] { for (int i = 0; i < NumInst; ++i) for (int s = 0; s < MaxSteps; ++s) clip[i][s] = mc.proj.pat[cur][i][s]; hasClip = true; };
+    paste.onClick = [this] { if (! hasClip) return; for (int i = 0; i < NumInst; ++i) for (int s = 0; s < MaxSteps; ++s) mc.proj.pat[cur][i][s] = clip[i][s]; repaint(); mc.refreshAll(); };
     swing.setSliderStyle (Slider::LinearHorizontal);
     swing.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
     swing.setRange (0, 0.6, 0.01);
@@ -434,17 +434,18 @@ void DrumPanel::paint (Graphics& g)
     swing.setValue (mc.proj.swing, dontSendNotification);
     auto r = gridArea();
     const int labelW = 110;
-    const float cw = (float) (r.getWidth() - labelW) / Steps, rh = (float) r.getHeight() / NumInst;
+    const int spb = mc.proj.stepsPerBar(), spbeat = mc.proj.stepsPerBeat();
+    const float cw = (float) (r.getWidth() - labelW) / (float) spb, rh = (float) r.getHeight() / NumInst;
     for (int i = 0; i < NumInst; ++i)
     {
         const float y = (float) r.getY() + (float) i * rh;
         g.setColour (Col::dim); g.setFont (13.0f);
         g.drawText (K (instNames[i]), r.getX(), (int) y, labelW - 6, (int) rh, Justification::centredLeft);
-        for (int s = 0; s < Steps; ++s)
+        for (int s = 0; s < spb; ++s)
         {
             const float v = mc.proj.pat[cur][i][s];
             Rectangle<float> c ((float) (r.getX() + labelW) + (float) s * cw + 1.5f, y + 1.5f, cw - 3, rh - 3);
-            g.setColour (v >= 1 ? Col::drum : v > 0 ? Col::drum.withAlpha (0.55f) : ((s / 4) % 2 ? Colour (0xff383e48) : Col::p3));
+            g.setColour (v >= 1 ? Col::drum : v > 0 ? Col::drum.withAlpha (0.55f) : ((s / spbeat) % 2 ? Colour (0xff383e48) : Col::p3));
             g.fillRoundedRectangle (c, 3);
             if (s == playStep) { g.setColour (Colours::white.withAlpha (0.5f)); g.drawRoundedRectangle (c, 3, 1.5f); }
         }
@@ -456,9 +457,10 @@ void DrumPanel::mouseDown (const MouseEvent& e)
     auto r = gridArea();
     const int labelW = 110;
     if (! r.contains (e.getPosition()) || e.x < r.getX() + labelW) return;
-    const float cw = (float) (r.getWidth() - labelW) / Steps, rh = (float) r.getHeight() / NumInst;
+    const int spb = mc.proj.stepsPerBar();
+    const float cw = (float) (r.getWidth() - labelW) / (float) spb, rh = (float) r.getHeight() / NumInst;
     const int s = (int) ((float) (e.x - r.getX() - labelW) / cw), i = (int) ((float) (e.y - r.getY()) / rh);
-    if (! isPositiveAndBelow (s, Steps) || ! isPositiveAndBelow (i, NumInst)) return;
+    if (! isPositiveAndBelow (s, spb) || ! isPositiveAndBelow (i, NumInst)) return;
     auto& a = mc.proj.pat[cur][i][s];
     const float v = a;
     a = exactlyEqual (v, 0.0f) ? 0.7f : v < 1 ? 1.0f : 0.0f;
@@ -469,12 +471,13 @@ void DrumPanel::mouseDown (const MouseEvent& e)
 
 //==============================================================================
 // PianoRoll
-void PianoRoll::updateSize() { setSize (keyW + mc.proj.bars * Steps * colW, (hi - lo + 1) * rowH); }
+void PianoRoll::updateSize() { setSize (keyW + mc.proj.bars * mc.proj.stepsPerBar() * colW, (hi - lo + 1) * rowH); }
 
 void PianoRoll::paint (Graphics& g)
 {
     const auto clipR = g.getClipBounds();
-    const int steps = mc.proj.bars * Steps;
+    const int spb = mc.proj.stepsPerBar(), spbeat = mc.proj.stepsPerBeat();
+    const int steps = mc.proj.bars * spb;
     for (int p = hi; p >= lo; --p)
     {
         const int y = (hi - p) * rowH;
@@ -486,7 +489,7 @@ void PianoRoll::paint (Graphics& g)
     {
         const int x = keyW + s * colW;
         if (x < clipR.getX() - colW || x > clipR.getRight()) continue;
-        g.setColour (s % 16 == 0 ? Colour (0xff4b5360) : s % 4 == 0 ? Colour (0xff2d333c) : Colour (0xff20242a));
+        g.setColour (s % spb == 0 ? Colour (0xff4b5360) : s % spbeat == 0 ? Colour (0xff2d333c) : Colour (0xff20242a));
         g.drawVerticalLine (x, 0, (float) getHeight());
     }
     if (isPositiveAndBelow (track, MaxTracks))
@@ -516,7 +519,7 @@ void PianoRoll::mouseDown (const MouseEvent& e)
 {
     if (! isPositiveAndBelow (track, MaxTracks) || e.x < viewX + keyW) return;
     const int s = (e.x - keyW) / colW, p = hi - e.y / rowH;
-    if (s >= mc.proj.bars * Steps || p < lo) return;
+    if (s >= mc.proj.bars * mc.proj.stepsPerBar() || p < lo) return;
     auto list = std::make_shared<NoteList> (*mc.proj.tracks[(size_t) track].notes);
     for (size_t i = 0; i < list->size(); ++i)
     {
@@ -733,6 +736,24 @@ MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e, Prop
     bpm.setRange (40, 260, 1); bpm.setValue (proj.bpm, dontSendNotification);
     bpm.onValueChange = [this] { if (eng.isPlaying()) eng.stop(); proj.bpm = bpm.getValue(); refreshAll(); instP.roll.repaint(); };
     bars.setRange (1, MaxBars, 1); bars.setValue (proj.bars, dontSendNotification);
+    {
+        const StringArray sigs { "4/4", "3/4", "2/4", "5/4", "6/4", "7/4", "3/8", "5/8", "6/8", "7/8", "9/8", "12/8" };
+        for (int i = 0; i < sigs.size(); ++i) sig.addItem (sigs[i], i + 1);
+        sig.setTooltip (K ("박자표"));
+        sig.setWantsKeyboardFocus (false);
+        sig.onChange = [this]
+        {
+            const auto t = sig.getText();
+            const int num = t.upToFirstOccurrenceOf ("/", false, false).getIntValue(), den = t.fromFirstOccurrenceOf ("/", false, false).getIntValue();
+            if (num <= 0 || (den != 4 && den != 8) || (num == proj.sigNum && den == proj.sigDen)) return;
+            if (eng.isPlaying()) eng.stop();
+            { const SpinLock::ScopedLockType sl (proj.lock); proj.sigNum = num; proj.sigDen = den; }
+            eng.locate (0);
+            refreshAll(); drumP.repaint(); instP.roll.updateSize(); instP.roll.repaint();
+            status.setText (K ("박자표: ") + t, dontSendNotification);
+        };
+        addAndMakeVisible (sig);
+    }
     bars.onValueChange = [this] { setBars ((int) bars.getValue()); };
     bpmL.setText ("BPM", dontSendNotification); barsL.setText (K ("마디"), dontSendNotification); masterL.setText (K ("마스터"), dontSendNotification);
     for (auto* l : { &bpmL, &barsL, &masterL }) { l->setColour (Label::textColourId, Col::dim); addAndMakeVisible (l); }
@@ -767,16 +788,15 @@ MainComponent::MainComponent (AudioDeviceManager& d, Project& p, Engine& e, Prop
 
     rebuildTracks();
     for (int i : rows()) if (proj.tracks[(size_t) i].type == TrackType::audio) { select (i); break; }
+    syncSigCombo();
     // 저장된 환경 설정 복원
     eng.monitorOn = settings.getBoolValue ("monitor", true);
     eng.userOffsetMs = settings.getIntValue ("offsetMs", 0);
     timeline.pxPerBar = (float) settings.getDoubleValue ("zoom", 140.0);
     inputP.restoreFromEngine();
 
-    // 마지막 프로젝트 다시 열기
+    // 켤 때는 항상 새 곡으로 시작 (이전 작업은 '열기'로)
     savedHash = projectHash();
-    const File last (settings.getValue ("lastProject"));
-    if (last.existsAsFile()) loadProjectFile (last);
 
     setWantsKeyboardFocus (true);
     setSize (1400, 900);
@@ -1000,7 +1020,8 @@ void MainComponent::resized()
     r1.removeFromLeft (8);
     lcd.setBounds (r1.removeFromLeft (200)); r1.removeFromLeft (10);
     bpmL.setBounds (r1.removeFromLeft (38)); bpm.setBounds (r1.removeFromLeft (100)); r1.removeFromLeft (6);
-    barsL.setBounds (r1.removeFromLeft (36)); bars.setBounds (r1.removeFromLeft (100)); r1.removeFromLeft (8);
+    barsL.setBounds (r1.removeFromLeft (36)); bars.setBounds (r1.removeFromLeft (100)); r1.removeFromLeft (6);
+    sig.setBounds (r1.removeFromLeft (70)); r1.removeFromLeft (8);
     for (auto* b : { &loop, &metro, &count }) { b->setBounds (r1.removeFromLeft (b == &loop ? 52 : 80)); r1.removeFromLeft (4); }
     r1.removeFromLeft (8);
     masterL.setBounds (r1.removeFromLeft (48)); master.setBounds (r1.removeFromLeft (100)); r1.removeFromLeft (4);
@@ -1045,7 +1066,8 @@ void MainComponent::timerCallback()
     {
         const int64 st = (int64) ((double) pos / sps);
         const double sec = (double) pos / rate;
-        lcd.setText (String (st / 16 + 1).paddedLeft ('0', 3) + "." + String (st % 16 / 4 + 1) + "." + String (st % 4 + 1)
+        const int spb = proj.stepsPerBar(), spbeat = proj.stepsPerBeat();
+        lcd.setText (String (st / spb + 1).paddedLeft ('0', 3) + "." + String (st % spb / spbeat + 1) + "." + String (st % spbeat + 1)
                      + "  " + String ((int) sec / 60) + ":" + String (std::fmod (sec, 60.0), 1).paddedLeft ('0', 4), dontSendNotification);
     }
 
@@ -1057,7 +1079,7 @@ void MainComponent::timerCallback()
     wasPlaying = playing;
 
     // 플레이헤드
-    const int x = (int) ((double) jmax ((int64) 0, pos) * timeline.pxPerBar / (sps * Steps));
+    const int x = (int) ((double) jmax ((int64) 0, pos) * timeline.pxPerBar / (sps * proj.stepsPerBar()));
     if (x != timeline.playheadX)
     {
         timeline.repaint (timeline.playheadX - 2, 0, 6, timeline.getHeight());
@@ -1074,7 +1096,7 @@ void MainComponent::timerCallback()
     if (tabs.getCurrentTabIndex() == 1)
     {
         int s = -1;
-        if (playing && pos >= 0) s = (int) ((int64) ((double) pos / sps) % 16);
+        if (playing && pos >= 0) s = (int) ((int64) ((double) pos / sps) % proj.stepsPerBar());
         drumP.setPlayStep (s);
     }
 
@@ -1083,10 +1105,9 @@ void MainComponent::timerCallback()
     if (eng.isRecording())
     {
         timeline.repaint();
-        recB.setColour (TextButton::buttonOnColourId, (frame / 15) % 2 ? Col::rec : Col::rec.darker (0.6f));
-        recB.setButtonText (K ("● 녹음 중"));
+        if (recB.getButtonText() != K ("● 녹음 중")) recB.setButtonText (K ("● 녹음 중"));
     }
-    else if (recB.getButtonText() != K ("● 녹음")) { recB.setButtonText (K ("● 녹음")); recB.setColour (TextButton::buttonOnColourId, Col::rec); }
+    else if (recB.getButtonText() != K ("● 녹음")) recB.setButtonText (K ("● 녹음"));
     inputP.meter.setLevel (eng.inPeak);
 
     // 튜너
@@ -1134,15 +1155,20 @@ void MainComponent::timerCallback()
 
 //==============================================================================
 // 내보내기 · 저장 · 불러오기
-void writeWav (const File& f, const AudioBuffer<float>& b, double rate, int bits)
+bool writeWav (const File& f, const AudioBuffer<float>& b, double rate, int bits)
 {
     f.deleteFile();
-    std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (f);
-    if (! static_cast<FileOutputStream*> (os.get())->openedOk()) return;
+    auto fos = std::make_unique<FileOutputStream> (f);
+    if (! fos->openedOk()) return false;
+    std::unique_ptr<OutputStream> os (fos.release());
     WavAudioFormat wav;
     auto opts = AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (b.getNumChannels()).withBitsPerSample (bits);
     if (bits == 32) opts = opts.withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint);
-    if (auto w = wav.createWriterFor (os, opts)) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+    auto w = wav.createWriterFor (os, opts);
+    if (w == nullptr) return false;
+    const bool ok = w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+    w.reset();   // 파일 닫기 (헤더 길이 기록)
+    return ok && f.getSize() > 44;
 }
 
 AudioBuffer<float> renderMixdown (Project& proj, double rate)
@@ -1169,15 +1195,39 @@ AudioBuffer<float> renderMixdown (Project& proj, double rate)
 void MainComponent::exportWav()
 {
     if (eng.isPlaying()) eng.stop();
-    chooser = std::make_unique<FileChooser> (K ("믹스다운 WAV 저장"), File::getSpecialLocation (File::userMusicDirectory).getChildFile ("mixdown.wav"), "*.wav");
+    const String name = projectFile != File() ? projectFile.getFileNameWithoutExtension() : K ("믹스다운");
+    chooser = std::make_unique<FileChooser> (K ("WAV로 내보내기 (파일 이름을 정하세요)"), lastFolder().getChildFile (name + ".wav"), "*.wav");
     chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
         [this] (const FileChooser& fc)
         {
             auto f = fc.getResult();
             if (f == File()) return;
             f = f.withFileExtension ("wav");
-            writeWav (f, renderMixdown (proj, sr()), sr(), 24);
-            status.setText (K ("내보내기 완료: ") + f.getFileName(), dontSendNotification);
+            const double rate = sr() > 0 ? sr() : 48000.0;
+            auto mix = renderMixdown (proj, rate);
+            // 혹시 모를 NaN/Inf 제거 + 최대 레벨 측정
+            float peak = 0;
+            for (int c = 0; c < mix.getNumChannels(); ++c)
+            {
+                auto* d = mix.getWritePointer (c);
+                for (int i = 0; i < mix.getNumSamples(); ++i)
+                {
+                    if (! std::isfinite (d[i])) d[i] = 0;
+                    peak = jmax (peak, std::abs (d[i]));
+                }
+            }
+            if (! writeWav (f, mix, rate, 16))
+            {
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, K ("내보내기 실패"), K ("파일을 쓸 수 없어요: ") + f.getFullPathName());
+                return;
+            }
+            settings.setValue ("lastFolder", f.getParentDirectory().getFullPathName());
+            const String len = String (mix.getNumSamples() / rate, 1) + K ("초");
+            if (peak < 1.0e-4f)
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, K ("소리가 없는 파일이에요"),
+                                                  K ("내보낸 곡에 소리가 없어요. 트랙이 모두 뮤트돼 있거나, 솔로가 빈 트랙에 걸려 있거나, 녹음이 비어 있는지 확인하세요.\n") + f.getFullPathName());
+            else
+                status.setText (K ("내보내기 완료: ") + f.getFileName() + " (" + len + K (", 최대 ") + String (Decibels::gainToDecibels (peak), 1) + " dB)", dontSendNotification);
         });
 }
 
@@ -1189,7 +1239,8 @@ var MainComponent::projectToVar() const
     root->setProperty ("loop", proj.loop.load()); root->setProperty ("metro", proj.metro.load()); root->setProperty ("countIn", proj.countIn.load());
     root->setProperty ("master", proj.master.load()); root->setProperty ("swing", proj.swing.load());
     Array<var> pats, arr;
-    for (int p = 0; p < NumPat; ++p) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) pats.add (proj.pat[p][i][s].load());
+    for (int p = 0; p < NumPat; ++p) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < MaxSteps; ++s) pats.add (proj.pat[p][i][s].load());
+    root->setProperty ("stepsStored", MaxSteps); root->setProperty ("sigNum", proj.sigNum.load()); root->setProperty ("sigDen", proj.sigDen.load());
     for (int b = 0; b < MaxBars; ++b) arr.add (proj.arr[b].load());
     root->setProperty ("patterns", pats); root->setProperty ("arrangement", arr);
     Array<var> tracks;
@@ -1222,43 +1273,70 @@ var MainComponent::projectToVar() const
     return var (root);
 }
 
-bool MainComponent::writeProject (const File& dir)
+// 프로젝트 = "곡이름.riff" (JSON) + 옆의 "곡이름_audio" 폴더 (녹음 WAV)
+bool MainComponent::writeProject (const File& fileIn)
 {
-    if (! dir.isDirectory() && ! dir.createDirectory()) return false;
-    const auto v = projectToVar();
-    // 녹음 WAV 저장
-    for (int t : rows())
+    const File file = fileIn.withFileExtension ("riff");
+    const String audioName = file.getFileNameWithoutExtension() + "_audio";
+    const File audioDir = file.getSiblingFile (audioName);
+    auto fail = [this] (const String& why)
     {
-        int ci = 0;
-        for (auto& c : *proj.tracks[(size_t) t].clips)
-            writeWav (dir.getChildFile ("track" + String (t) + "_clip" + String (ci++) + ".wav"), *c.buf, sr(), 32);
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, K ("저장 실패"), why);
+        status.setText (K ("저장 실패"), dontSendNotification);
+        return false;
+    };
+    if (! audioDir.isDirectory() && ! audioDir.createDirectory()) return fail (K ("폴더를 만들 수 없어요: ") + audioDir.getFullPathName());
+
+    auto v = projectToVar();
+    if (auto* ts = v["tracks"].getArray())
+    {
+        int k = 0;
+        for (int t : rows())
+        {
+            auto& tr = proj.tracks[(size_t) t];
+            auto* cs = (*ts)[k++]["clips"].getArray();
+            int ci = 0;
+            for (auto& c : *tr.clips)
+            {
+                const String rel = audioName + "/track" + String (t) + "_clip" + String (ci) + ".wav";
+                if (! writeWav (file.getParentDirectory().getChildFile (rel), *c.buf, sr(), 32)) return fail (K ("녹음 파일을 쓸 수 없어요: ") + rel);
+                if (cs != nullptr && ci < cs->size()) (*cs)[ci].getDynamicObject()->setProperty ("file", rel);
+                ++ci;
+            }
+        }
     }
-    if (! dir.getChildFile ("project.riff.json").replaceWithText (JSON::toString (v))) return false;
-    projectDir = dir;
-    savedHash = JSON::toString (v, true);
-    settings.setValue ("lastProject", dir.getChildFile ("project.riff.json").getFullPathName());
+    if (! file.replaceWithText (JSON::toString (v))) return fail (K ("프로젝트 파일을 쓸 수 없어요: ") + file.getFullPathName());
+    projectFile = file;
+    savedHash = projectHash();
+    settings.setValue ("lastFolder", file.getParentDirectory().getFullPathName());
     settings.saveIfNeeded();
     updateTitle();
-    status.setText (K ("저장 완료: ") + dir.getFullPathName(), dontSendNotification);
+    status.setText (K ("저장 완료: ") + file.getFileName(), dontSendNotification);
     return true;
 }
 
-void MainComponent::saveProject (bool askFolder, std::function<void (bool)> done)
+File MainComponent::lastFolder() const
+{
+    const File f (settings.getValue ("lastFolder"));
+    return f.isDirectory() ? f : File::getSpecialLocation (File::userMusicDirectory);
+}
+
+void MainComponent::saveProject (bool askName, std::function<void (bool)> done)
 {
     if (eng.isPlaying()) eng.stop();
-    if (! askFolder && projectDir.isDirectory())
+    if (! askName && projectFile.existsAsFile())
     {
-        const bool ok = writeProject (projectDir);
+        const bool ok = writeProject (projectFile);
         if (done) done (ok);
         return;
     }
-    chooser = std::make_unique<FileChooser> (K ("저장할 폴더 선택 (곡마다 새 폴더를 만들어 고르세요)"),
-                                             projectDir.isDirectory() ? projectDir : File::getSpecialLocation (File::userMusicDirectory));
-    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+    const File start = projectFile != File() ? projectFile : lastFolder().getChildFile (K ("새 곡.riff"));
+    chooser = std::make_unique<FileChooser> (K ("프로젝트 저장 (파일 이름을 정하세요)"), start, "*.riff");
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
         [this, done] (const FileChooser& fc)
         {
-            const auto dir = fc.getResult();
-            const bool ok = dir != File() && writeProject (dir);
+            const auto f = fc.getResult();
+            const bool ok = f != File() && writeProject (f);
             if (done) done (ok);
         });
 }
@@ -1266,15 +1344,38 @@ void MainComponent::saveProject (bool askFolder, std::function<void (bool)> done
 void MainComponent::loadProject()
 {
     if (eng.isPlaying()) eng.stop();
-    chooser = std::make_unique<FileChooser> (K ("프로젝트 열기"), File::getSpecialLocation (File::userMusicDirectory), "*.riff.json");
-    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-        [this] (const FileChooser& fc) { const auto f = fc.getResult(); if (f.existsAsFile()) loadProjectFile (f); });
+    auto open = [this]
+    {
+        chooser = std::make_unique<FileChooser> (K ("프로젝트 열기"), lastFolder(), "*.riff;*.json");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+            [this] (const FileChooser& fc) { const auto f = fc.getResult(); if (f != File()) loadProjectFile (f); });
+    };
+    if (! isDirty()) { open(); return; }
+    const auto opts = MessageBoxOptions{}.withIconType (MessageBoxIconType::QuestionIcon).withTitle ("RiffStudio")
+                                         .withMessage (K ("지금 곡의 바뀐 내용을 저장할까요?"))
+                                         .withButton (K ("저장"), 1).withButton (K ("저장 안 함"), 2).withButton (K ("취소"), 0)
+                                         .withAssociatedComponent (this);
+    AlertWindow::showAsync (opts, [this, open] (int r)
+    {
+        if (r == 1) saveProject (false, [open] (bool ok) { if (ok) open(); });
+        else if (r == 2) open();
+    });
 }
 
 bool MainComponent::loadProjectFile (const File& f)
 {
-    const auto v = JSON::parse (f);
-    if (v["app"].toString() != "riffstudio") { status.setText (K ("RiffStudio 프로젝트 파일이 아니에요"), dontSendNotification); return false; }
+    auto fail = [this] (const String& why)
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, K ("불러오기 실패"), why);
+        status.setText (K ("불러오기 실패"), dontSendNotification);
+        return false;
+    };
+    if (! f.existsAsFile()) return fail (K ("파일이 없어요: ") + f.getFullPathName());
+    var v;
+    const auto res = JSON::parse (f.loadFileAsString(), v);
+    if (res.failed()) return fail (K ("프로젝트 파일을 읽을 수 없어요: ") + res.getErrorMessage());
+    if (v["app"].toString() != "riffstudio") return fail (K ("RiffStudio 프로젝트 파일이 아니에요: ") + f.getFileName());
+    int missing = 0;
     if (eng.isPlaying()) eng.stop();
     AudioFormatManager fm; fm.registerBasicFormats();
     struct Loaded { var o; std::shared_ptr<ClipList> clips; std::shared_ptr<NoteList> notes; };
@@ -1285,13 +1386,16 @@ bool MainComponent::loadProjectFile (const File& f)
             Loaded l { o, std::make_shared<ClipList>(), std::make_shared<NoteList>() };
             if (auto* cs = o["clips"].getArray())
                 for (auto& c : *cs)
-                    if (auto rd = std::unique_ptr<AudioFormatReader> (fm.createReaderFor (f.getSiblingFile (c["file"].toString()))))
+                {
+                    if (auto rd = std::unique_ptr<AudioFormatReader> (fm.createReaderFor (f.getParentDirectory().getChildFile (c["file"].toString()))))
                     {
                         auto buf = std::make_shared<AudioBuffer<float>> (1, (int) rd->lengthInSamples);
                         rd->read (buf.get(), 0, (int) rd->lengthInSamples, 0, true, false);
                         Clip cl; cl.buf = buf; cl.start = (int64) c["start"]; cl.computePeaks();
                         l.clips->push_back (std::move (cl));
                     }
+                    else ++missing;
+                }
             if (auto* ns = o["notes"].getArray())
                 for (auto& n : *ns) l.notes->push_back ({ (int) n[0], (int) n[1], (int) n[2], (float) n[3] });
             loaded.push_back (std::move (l));
@@ -1301,7 +1405,14 @@ bool MainComponent::loadProjectFile (const File& f)
         for (auto& t : proj.tracks) t.active = false;
         proj.bpm = (double) v["bpm"]; proj.bars = jlimit (1, MaxBars, (int) v["bars"]); proj.loop = (bool) v["loop"]; proj.metro = (bool) v["metro"];
         proj.countIn = (bool) v["countIn"]; proj.master = (float) v["master"]; proj.swing = (float) v["swing"];
-        if (auto* p = v["patterns"].getArray()) { int k = 0; for (int a = 0; a < NumPat; ++a) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) if (k < p->size()) proj.pat[a][i][s] = (float) (*p)[k++]; }
+        {
+            const int stored = v.hasProperty ("stepsStored") ? (int) v["stepsStored"] : 16;   // 예전 파일은 16
+            proj.sigNum = v.hasProperty ("sigNum") ? (int) v["sigNum"] : 4; proj.sigDen = v.hasProperty ("sigDen") ? (int) v["sigDen"] : 4;
+            for (int a = 0; a < NumPat; ++a) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < MaxSteps; ++s) proj.pat[a][i][s] = 0;
+            if (auto* p = v["patterns"].getArray())
+                for (int a = 0; a < NumPat; ++a) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < jmin (stored, MaxSteps); ++s)
+                    if (const int k = (a * NumInst + i) * stored + s; k < p->size()) proj.pat[a][i][s] = (float) (*p)[k];
+        }
         if (auto* a = v["arrangement"].getArray()) for (int b = 0; b < jmin (MaxBars, a->size()); ++b) proj.arr[b] = (int) (*a)[b];
         for (auto& l : loaded)
         {
@@ -1316,26 +1427,35 @@ bool MainComponent::loadProjectFile (const File& f)
         }
     }
     bpm.setValue (proj.bpm, dontSendNotification); bars.setValue (proj.bars, dontSendNotification); master.setValue (proj.master, dontSendNotification);
+    syncSigCombo();
     loop.setToggleState (proj.loop, dontSendNotification); metro.setToggleState (proj.metro, dontSendNotification); count.setToggleState (proj.countIn, dontSendNotification);
     eng.locate (0);
     selClipTrack = -1; sel = -1;
     rebuildTracks();
     if (! rows().empty()) select (rows().front());
     instP.roll.updateSize();
-    projectDir = f.getParentDirectory();
+    projectFile = f;
     savedHash = projectHash();
-    settings.setValue ("lastProject", f.getFullPathName());
+    settings.setValue ("lastFolder", f.getParentDirectory().getFullPathName());
     settings.saveIfNeeded();
     updateTitle();
-    status.setText (K ("불러옴: ") + projectDir.getFileName(), dontSendNotification);
+    status.setText (K ("불러옴: ") + f.getFileName(), dontSendNotification);
+    if (missing > 0)
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, K ("일부 녹음을 찾지 못했어요"),
+                                          String (missing) + K ("개의 녹음 파일이 없어요. 프로젝트 파일 옆의 _audio 폴더를 같이 옮겼는지 확인하세요."));
     return true;
+}
+
+void MainComponent::syncSigCombo()
+{
+    sig.setText (String (proj.sigNum.load()) + "/" + String (proj.sigDen.load()), dontSendNotification);
 }
 
 void MainComponent::updateTitle()
 {
     if (auto* w = findParentComponentOfClass<DocumentWindow>())
     {
-        String t = "RiffStudio - " + (projectDir.isDirectory() ? projectDir.getFileName() : K ("새 곡"));
+        String t = "RiffStudio - " + (projectFile != File() ? projectFile.getFileNameWithoutExtension() : K ("새 곡"));
         if (isDirty()) t << " *";
         if (w->getName() != t) w->setName (t);
     }

@@ -183,7 +183,7 @@ using ClipList = std::vector<Clip>;
 struct Note { int step, len, pitch; float vel; };
 using NoteList = std::vector<Note>;
 
-constexpr int MaxTracks = 16, NumInst = 8, NumPat = 4, Steps = 16, MaxBars = 512;
+constexpr int MaxTracks = 16, NumInst = 8, NumPat = 4, MaxSteps = 32, MaxBars = 512;
 
 struct Track
 {
@@ -214,7 +214,8 @@ struct Project
     std::atomic<float> master { 0.8f };
     std::array<Track, MaxTracks> tracks;
 
-    std::atomic<float> pat[NumPat][NumInst][Steps];
+    std::atomic<float> pat[NumPat][NumInst][MaxSteps];
+    std::atomic<int> sigNum { 4 }, sigDen { 4 };   // 박자표 (예: 3/4, 6/8)
     std::atomic<int> arr[MaxBars];
     std::atomic<float> swing { 0 };
 
@@ -224,11 +225,14 @@ struct Project
     Project() { resetDefault(); }
 
     double samplesPerStep (double sr) const { return sr * 60.0 / bpm.load() / 4.0; }
-    int64 songLength (double sr) const { return (int64) std::llround (samplesPerStep (sr) * Steps * bars.load()); }
+    int stepsPerBeat() const { return 16 / sigDen.load(); }               // 16분음표 기준
+    int stepsPerBar() const { return sigNum.load() * stepsPerBeat(); }
+    int64 barLength (double sr) const { return (int64) std::llround (samplesPerStep (sr) * stepsPerBar()); }
+    int64 songLength (double sr) const { return (int64) std::llround (samplesPerStep (sr) * stepsPerBar() * bars.load()); }
 
     void setPattern (int p, int inst, const char* s)
     {
-        for (int i = 0; i < Steps && s[i] != 0; ++i)
+        for (int i = 0; i < MaxSteps && s[i] != 0; ++i)
             pat[p][inst][i] = s[i] == 'X' ? 1.0f : s[i] == 'x' ? 0.7f : 0.0f;
     }
 
@@ -252,7 +256,8 @@ struct Project
     {
         bpm = 100; bars = 8; loop = true; metro = true; countIn = true; master = 0.8f; swing = 0;
         for (auto& t : tracks) t.active = false;
-        for (int p = 0; p < NumPat; ++p) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < Steps; ++s) pat[p][i][s] = 0;
+        sigNum = 4; sigDen = 4;
+        for (int p = 0; p < NumPat; ++p) for (int i = 0; i < NumInst; ++i) for (int s = 0; s < MaxSteps; ++s) pat[p][i][s] = 0;
         setPattern (0, kick, "X-----x-X-x-----"); setPattern (0, snare, "----X-------X---"); setPattern (0, chh, "x-x-x-x-x-x-x-x-");
         setPattern (1, kick, "X-----x-X-x---x-"); setPattern (1, snare, "----X-------X--x"); setPattern (1, chh, "x-x-x-x-x-x-x-"); setPattern (1, ohh, "--------------x-");
         setPattern (2, kick, "X-----x-X-------"); setPattern (2, snare, "----X-------XxXX"); setPattern (2, tomH, "--------xx------"); setPattern (2, tomL, "----------xx----"); setPattern (2, chh, "x-x-x-x-");

@@ -51,6 +51,31 @@ public:
         dm.addAudioCallback (&engine);
 
         window = std::make_unique<MainWindow> (dm, project, engine, *props.getUserSettings());
+
+        // 테스트용: RiffStudio --selftest 폴더 → 저장/불러오기/내보내기 자동 점검 후 종료
+        if (cmd.contains ("--selftest"))
+        {
+            const File dir (cmd.fromFirstOccurrenceOf ("--selftest", false, false).trim().unquoted());
+            dir.createDirectory();
+            auto* mc = dynamic_cast<MainComponent*> (window->getContentComponent());
+            auto buf = std::make_shared<AudioBuffer<float>> (1, 48000 * 2);
+            for (int i = 0; i < buf->getNumSamples(); ++i) buf->setSample (0, i, 0.4f * std::sin (2.0f * MathConstants<float>::pi * 220.0f * (float) i / 48000.0f));
+            Clip c; c.buf = buf; c.start = 24000; c.computePeaks();
+            auto list = std::make_shared<ClipList>(); list->push_back (c);
+            engine.setClips (2, list);
+            project.sigNum = 3;
+            const bool w = mc->writeProject (dir.getChildFile (K ("내 곡")));
+            const String h1 = mc->projectHash();
+            project.resetDefault();
+            const bool l = mc->loadProjectFile (dir.getChildFile (K ("내 곡.riff")));
+            const String h2 = mc->projectHash();
+            const auto mix = renderMixdown (project, 48000.0);
+            const bool x = writeWav (dir.getChildFile ("mix.wav"), mix, 48000.0, 16);
+            std::cout << "write=" << w << " load=" << l << " same=" << (h1 == h2) << " sig=" << project.sigNum.load()
+                      << " clips=" << project.tracks[2].clips->size() << " export=" << x
+                      << " peak=" << mix.getMagnitude (0, mix.getNumSamples()) << std::endl;
+            quit();
+        }
     }
 
     void shutdown() override

@@ -611,18 +611,19 @@ private:
     void segment (int off, int len, double sps)
     {
         const int64 a = pos, b = pos + len;
-        const int totalSteps = proj.bars * Steps;
+        const int totalSteps = proj.bars * proj.stepsPerBar();
 
         // 메트로놈 (카운트인 구간은 항상)
         if (metroEnabled)
         {
-            const double beat = sps * 4.0;
+            const double beat = sps * proj.stepsPerBeat();
+            const int beatsPerBar = proj.sigNum;
             for (int64 k = (int64) std::ceil ((double) a / beat - 1e-9);; ++k)
             {
                 const int64 s = (int64) std::llround ((double) k * beat);
                 if (s >= b) break;
                 if (s < a) continue;
-                if (s < 0 || proj.metro) metro.click (((k % 4) + 4) % 4 == 0, off + (int) (s - a));
+                if (s < 0 || proj.metro) metro.click (((k % beatsPerBar) + beatsPerBar) % beatsPerBar == 0, off + (int) (s - a));
             }
         }
 
@@ -656,7 +657,7 @@ private:
 
     void triggerStep (int step, int delay, double sps)
     {
-        const int bar = step / Steps, s = step % Steps;
+        const int spb = proj.stepsPerBar(), bar = step / spb, s = step % spb;
         bool drumDone = false;
         for (int t = 0; t < MaxTracks; ++t)
         {
